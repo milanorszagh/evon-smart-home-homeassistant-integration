@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconnect WebSocket",
-      "description": "Reconnect the WebSocket connection to the Evon system. Use this if real-time updates stop working."
+      "description": "Re-establish the WebSocket connection to the Evon system. Use this if real-time updates stop working."
     },
     "set_home_state": {
       "name": "Set Home State",
@@ -96,7 +96,7 @@
         "step": {
           "confirm": {
             "title": "Stale entities were removed",
-            "description": "The Evon integration removed {count} entities that no longer exist in your Evon system.\n\nRemoved entities: {entities}\n\nThis can happen when devices are removed or renamed in your Evon configuration. No action is required - this is just an informational notice."
+            "description": "The Evon integration removed {count} entities that no longer exist in your Evon system.\n\nRemoved entities: {entities}\n\nThis can happen when devices are removed or renamed in your Evon configuration. No action is required; this is just an informational notice."
           }
         }
       }
@@ -379,7 +379,7 @@
       "invalid_auth": "Invalid username or password",
       "rate_limited": "Too many login attempts. Please wait a minute and try again.",
       "invalid_host": "Invalid host URL. Please enter a valid IP address or hostname.",
-      "invalid_engine_id": "Invalid Engine ID. Must be 4-12 alphanumeric characters.",
+      "invalid_engine_id": "Invalid Engine ID. Must be 4–12 alphanumeric characters.",
       "invalid_username": "Username cannot be empty.",
       "invalid_password": "Password cannot be empty.",
       "unknown": "Unexpected error"
@@ -421,7 +421,7 @@
             },
             "data_description": {
               "http_only": "Disable WebSocket and use HTTP polling only. WebSocket is recommended for instant state updates. Only enable this if you experience connection issues with WebSocket. Note: Changing this option will reload the integration.",
-              "scan_interval": "How often to fetch device states via HTTP polling. Only used as fallback when WebSocket is enabled, or as primary method when HTTP only mode is enabled."
+              "scan_interval": "How often to fetch device states via HTTP polling. Only used as fallback when WebSocket is enabled, or as primary method when HTTP-only mode is enabled."
             }
           },
           "buttons": {
@@ -440,7 +440,7 @@
               "recording_output_format": "Recording output format"
             },
             "data_description": {
-              "max_recording_duration": "Maximum duration for camera recordings in seconds (30-3600). Prevents forgotten recordings from filling up disk space.",
+              "max_recording_duration": "Maximum duration for camera recordings in seconds (30–3600). Prevents forgotten recordings from filling up disk space.",
               "recording_output_format": "Choose whether to save only the MP4 video, or also keep individual JPEG frames."
             }
           },
