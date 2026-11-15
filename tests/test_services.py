@@ -544,3 +544,68 @@ class TestSetupRollback:
             state = hass.states.get(entity_id)
             assert state.state == "unavailable", entity_id
             assert state.attributes.get("restored") is True, entity_id
+
+
+# Services whose result the WebSocket pushes (lights/blinds/climates/home states).
+WS_PUSHED_SERVICES = [
+    ("set_home_state", {"state": "night"}),
+    ("all_lights_off", {}),
+    ("all_blinds_close", {}),
+    ("all_blinds_open", {}),
+    ("all_climate_comfort", {}),
+    ("all_climate_eco", {}),
+    ("all_climate_away", {}),
+]
+
+
+@requires_ha_test_framework
+class TestServiceRefreshAfterCommand:
+    """SETUP-8: no forced full poll after a command while the WebSocket delivers the result.
+
+    One safety-net poll saturates the controller for ~5 s (AGENTS.md Note #7) and
+    queues behind the command it is meant to confirm (Note #6).
+    """
+
+    @pytest.fixture
+    async def coordinator(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return hass.data["evon"][mock_config_entry_v2.entry_id]["coordinator"]
+
+    @staticmethod
+    def _patch_ws(coordinator, connected):
+        from unittest.mock import PropertyMock, patch
+
+        return patch.object(type(coordinator), "ws_connected", new_callable=PropertyMock, return_value=connected)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "data"), WS_PUSHED_SERVICES, ids=[s for s, _ in WS_PUSHED_SERVICES])
+    async def test_no_forced_poll_while_ws_connected(self, hass, coordinator, service, data):
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, True), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", service, data, blocking=True)
+
+        refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "data"), WS_PUSHED_SERVICES, ids=[s for s, _ in WS_PUSHED_SERVICES])
+    async def test_forced_poll_without_ws(self, hass, coordinator, service, data):
+        """HTTP-only mode (or WS down): the poll is the only way to see the result."""
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, False), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", service, data, blocking=True)
+
+        refresh.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_season_mode_still_polls_with_ws(self, hass, coordinator):
+        """The global season flag (Base.ehThermostat.IsCool) is poll-only, so keep the refresh."""
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, True), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", "set_season_mode", {"mode": "cooling"}, blocking=True)
+
+        refresh.assert_awaited_once()

@@ -140,6 +140,19 @@ def _get_service_lock(hass: HomeAssistant) -> asyncio.Lock:
     return hass.data.setdefault(lock_key, asyncio.Lock())
 
 
+async def _async_refresh_unless_ws(coordinator: EvonDataUpdateCoordinator) -> None:
+    """Poll after a service command unless the WebSocket delivers the result.
+
+    Lights, blinds, climates and home states are pushed over the WebSocket. A
+    forced full poll would saturate the controller for ~5 s (AGENTS.md Note #7)
+    and queue behind the command it is meant to confirm (Note #6). In HTTP-only
+    mode, or while the WebSocket is down, the poll is the only way to see it.
+    """
+    if coordinator.ws_connected:
+        return
+    await coordinator.async_refresh()
+
+
 async def _async_setup_websocket(
     hass: HomeAssistant,
     coordinator: EvonDataUpdateCoordinator,
@@ -417,7 +430,7 @@ async def _async_finish_setup(
                         except Exception as err:
                             _LOGGER.warning("Failed to set home state: %s", err)
                     if "coordinator" in entry_data:
-                        await entry_data["coordinator"].async_refresh()
+                        await _async_refresh_unless_ws(entry_data["coordinator"])
 
         async def handle_set_season_mode(call: ServiceCall) -> None:
             """Handle the set season mode service call."""
@@ -435,6 +448,8 @@ async def _async_finish_setup(
                         except Exception as err:
                             _LOGGER.warning("Failed to set season mode: %s", err)
                     if "coordinator" in entry_data:
+                        # Always poll: the global season flag (Base.ehThermostat.IsCool)
+                        # is not pushed over the WebSocket.
                         await entry_data["coordinator"].async_refresh()
 
         async def _bulk_api_call(
@@ -459,7 +474,7 @@ async def _async_finish_setup(
                         await getattr(api, api_method)()
                     except Exception as err:
                         _LOGGER.warning("Failed %s: %s", service_name, err)
-                    await coordinator.async_refresh()
+                    await _async_refresh_unless_ws(coordinator)
 
         async def _bulk_entity_call(
             service_name: str,
@@ -498,7 +513,7 @@ async def _async_finish_setup(
                                 err,
                             )
                         else:
-                            await coordinator.async_refresh()
+                            await _async_refresh_unless_ws(coordinator)
                             continue
                     if coordinator.data and entity_type in coordinator.data:
                         for entity in list(coordinator.data[entity_type]):
@@ -516,7 +531,7 @@ async def _async_finish_setup(
                                 await getattr(api, api_method)(entity_id)
                             except Exception as err:
                                 _LOGGER.warning("Failed %s for %s: %s", service_name, entity_id, err)
-                    await coordinator.async_refresh()
+                    await _async_refresh_unless_ws(coordinator)
 
         async def handle_all_lights_off(call: ServiceCall) -> None:
             await _bulk_entity_call(
