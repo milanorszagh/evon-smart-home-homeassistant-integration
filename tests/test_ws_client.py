@@ -1,7 +1,6 @@
 """Tests for the WebSocket client."""
 
 import asyncio
-import contextlib
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -2344,11 +2343,11 @@ class TestStaleRequestCleanup:
 
     @pytest.mark.asyncio
     async def test_pending_request_times_cleared_on_disconnect(self):
-        """Test that _pending_request_times is cleared on disconnect."""
-        from custom_components.evon.api import EvonWsNotConnectedError
+        """disconnect() clears both pending maps and fails waiting requests with
+        EvonWsConnectionLostError (sent, maybe executed), never with
+        EvonWsNotConnectedError (which means "never sent", NET-1)."""
+        from custom_components.evon.api import EvonWsConnectionLostError, EvonWsNotConnectedError
 
-        # disconnect() calls set_exception(EvonWsNotConnectedError(...))
-        # which requires a real exception class (not a MagicMock)
         if not isinstance(EvonWsNotConnectedError, type):
             pytest.skip("Requires real homeassistant package")
 
@@ -2369,10 +2368,9 @@ class TestStaleRequestCleanup:
 
         assert len(client._pending_requests) == 0
         assert len(client._pending_request_times) == 0
-        # Retrieve the exception to prevent "Future exception was never retrieved" warning
         assert future.done()
-        with contextlib.suppress(Exception):
-            future.result()
+        assert isinstance(future.exception(), EvonWsConnectionLostError)
+        assert not isinstance(future.exception(), EvonWsNotConnectedError)
 
 
 class TestEnergyStatsFailureEscalation:

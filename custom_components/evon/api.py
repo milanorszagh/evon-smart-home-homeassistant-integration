@@ -192,6 +192,15 @@ class EvonWsTimeoutError(EvonWsError):
     """Exception raised when WebSocket request times out."""
 
 
+class EvonWsConnectionLostError(EvonWsError):
+    """The connection was lost while a request was waiting for its reply.
+
+    The frame may already have reached the controller and may still execute, so a
+    non-idempotent command must not be re-sent. Deliberately NOT a subclass of
+    EvonWsNotConnectedError, which means "the frame never left".
+    """
+
+
 class EvonApi:
     """Evon Smart Home API client."""
 
@@ -839,7 +848,7 @@ class EvonApi:
                     try:
                         await ws.call_method_checked(instance_id, "SwitchOnFor", params)
                         return
-                    except EvonWsTimeoutError as err:
+                    except (EvonWsTimeoutError, EvonWsConnectionLostError) as err:
                         raise EvonApiError(
                             "Door command was sent over WebSocket but not confirmed; not re-sending it over HTTP"
                         ) from err

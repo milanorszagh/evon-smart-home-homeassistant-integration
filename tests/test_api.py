@@ -598,6 +598,38 @@ class TestEvonApiWebSocketControl:
         mock_api_with_ws._request.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_open_intercom_door_not_resent_when_ws_drops_while_waiting(self, mock_api_with_ws):
+        """NET-1: the WebSocket drops (heartbeat failure, server CLOSE, reload) after the
+        SwitchOnFor frame was sent but before its Callback arrived. The real client's
+        disconnect() fails the waiting request; the door must NOT get a second pulse over
+        HTTP — the first one may already have released it."""
+        import asyncio
+
+        from custom_components.evon.ws_client import EvonWsClient
+
+        mock_api_with_ws.set_instance_classes(
+            [{"ID": "Intercom2N1000", "ClassName": "Security.Intercom.2N.Intercom2N"}]
+        )
+        ws = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+        sent = asyncio.Event()
+        sock = MagicMock()
+        sock.closed = False
+        sock.close = AsyncMock()
+        sock.send_str = AsyncMock(side_effect=lambda _data: sent.set())
+        ws._ws = sock
+        ws._connected = True
+        mock_api_with_ws.set_ws_client(ws)
+
+        task = asyncio.create_task(mock_api_with_ws.open_intercom_door("Intercom2N1000"))
+        await asyncio.wait_for(sent.wait(), 1)
+        await ws.disconnect()
+
+        with pytest.raises(EvonApiError):
+            await task
+        sock.send_str.assert_awaited_once()
+        mock_api_with_ws._request.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_open_intercom_door_falls_back_to_http_when_ws_never_sent(self, mock_api_with_ws):
         """If the frame never left (socket closed before send), HTTP is safe."""
         from custom_components.evon.api import EvonWsNotConnectedError

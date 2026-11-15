@@ -14,7 +14,13 @@ from typing import Any
 
 import aiohttp
 
-from .api import EvonWsError, EvonWsNotConnectedError, EvonWsTimeoutError, encode_password
+from .api import (
+    EvonWsConnectionLostError,
+    EvonWsError,
+    EvonWsNotConnectedError,
+    EvonWsTimeoutError,
+    encode_password,
+)
 from .const import (
     DEFAULT_LOGIN_TIMEOUT,
     DEFAULT_WS_RECONNECT_DELAY,
@@ -379,14 +385,16 @@ class EvonWsClient:
                 await self._cleanup_task
             self._cleanup_task = None
 
-        # Reject pending requests before closing connection
-        # to ensure proper error handling
+        # Reject pending requests before closing connection to ensure proper error
+        # handling. These frames were (or may have been) sent already: report a lost
+        # connection, not "not connected", so callers never re-send a non-idempotent
+        # command (the door opener) over HTTP.
         pending = list(self._pending_requests.items())
         self._pending_requests.clear()
         self._pending_request_times.clear()
         for seq_id, future in pending:
             if not future.done():
-                future.set_exception(EvonWsNotConnectedError("WebSocket disconnected"))
+                future.set_exception(EvonWsConnectionLostError("WebSocket disconnected while waiting for the reply"))
             _LOGGER.debug("Rejected pending request: seq=%s", seq_id)
 
         # Close WebSocket connection
@@ -963,8 +971,8 @@ class EvonWsClient:
         Unlike :meth:`call_method` (which maps every failure to ``False``) the
         caller can tell the cases apart: ``EvonWsNotConnectedError`` and the
         too-many-pending ``EvonWsError`` mean the frame was never sent, while
-        ``EvonWsTimeoutError`` (or a connection lost while waiting) means it was
-        sent and may still execute. Needed for non-idempotent commands such as
+        ``EvonWsTimeoutError`` and ``EvonWsConnectionLostError`` (connection lost
+        while waiting) mean it was sent and may still execute. Needed for non-idempotent commands such as
         the door opener, which must not be re-sent over HTTP after a send.
         """
         await self._send_request("CallMethod", [f"{instance_id}.{method}", params or []])
