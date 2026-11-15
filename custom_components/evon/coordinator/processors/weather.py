@@ -90,15 +90,12 @@ def _b(value: Any) -> bool | None:
 
 def process_weather_stations(
     stations_raw: list[dict[str, Any]],
-    get_room_name: Any = None,
 ) -> list[dict[str, Any]]:
     """Shape polled weather-station data into entity dicts.
 
     Args:
         stations_raw: list of {"id", "name", "data"} where data is the weather
             dict read via the Home Connect proxy (``.data.Data.data``).
-        get_room_name: unused (proxy stations have no apartment room); accepted
-            to match the processor call signature.
 
     Returns:
         One dict per station with "id", "name", "room_name" and the fields.

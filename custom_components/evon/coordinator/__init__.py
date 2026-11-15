@@ -1404,29 +1404,20 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Statistics result keys: %s", list(stats.keys()) if stats else "None")
             # Success — reset failure counter
             self._energy_stats_consecutive_failures = 0
-        except (HomeAssistantError, ValueError, TypeError, KeyError) as err:
-            self._energy_stats_consecutive_failures += 1
-            if self._energy_stats_consecutive_failures >= ENERGY_STATS_FAILURE_LOG_THRESHOLD:
-                _LOGGER.error(
-                    "Energy statistics batch call failed %d times consecutively: %s. "
-                    "Check that the recorder component is running and the entities exist.",
-                    self._energy_stats_consecutive_failures,
-                    err,
-                )
-            else:
-                _LOGGER.warning("Could not get energy statistics: %s", err)
         except Exception as err:
             self._energy_stats_consecutive_failures += 1
+            # Expected failures (recorder not ready, unknown entity) need no traceback.
+            exc_info = not isinstance(err, (HomeAssistantError, ValueError, TypeError, KeyError))
             if self._energy_stats_consecutive_failures >= ENERGY_STATS_FAILURE_LOG_THRESHOLD:
                 _LOGGER.error(
                     "Energy statistics batch call failed %d times consecutively: %s. "
                     "Check that the recorder component is running and the entities exist.",
                     self._energy_stats_consecutive_failures,
                     err,
-                    exc_info=True,
+                    exc_info=exc_info,
                 )
             else:
-                _LOGGER.warning("Could not get energy statistics: %s", err, exc_info=True)
+                _LOGGER.warning("Could not get energy statistics: %s", err, exc_info=exc_info)
 
         # Distribute results to each meter and compute monthly totals
         for entity_id, meter in meter_entity_ids.items():
