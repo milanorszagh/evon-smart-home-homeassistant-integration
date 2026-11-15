@@ -92,6 +92,10 @@ START_RECORDING_SCHEMA = vol.Schema(
     }
 )
 STOP_RECORDING_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
+# Invalid input fails the call (automations see the error) instead of being logged
+# and reported as success.
+SET_HOME_STATE_SCHEMA = vol.Schema({vol.Required("state"): vol.All(cv.string, vol.In(list(HOME_STATE_MAP)))})
+SET_SEASON_MODE_SCHEMA = vol.Schema({vol.Required("mode"): vol.All(cv.string, vol.In(["heating", "cooling"]))})
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -399,10 +403,7 @@ async def _async_finish_setup(
 
         async def handle_set_home_state(call: ServiceCall) -> None:
             """Handle the set home state service call."""
-            state = call.data.get("state")
-            if not state or state not in HOME_STATE_MAP:
-                _LOGGER.error("Invalid home state: %s", state)
-                return
+            state = call.data["state"]  # validated by SET_HOME_STATE_SCHEMA
             evon_state = HOME_STATE_MAP[state]
             _LOGGER.info("Set home state service called: %s -> %s", state, evon_state)
             async with _get_service_lock(hass):
@@ -420,10 +421,7 @@ async def _async_finish_setup(
 
         async def handle_set_season_mode(call: ServiceCall) -> None:
             """Handle the set season mode service call."""
-            mode = call.data.get("mode")
-            if mode not in ("heating", "cooling"):
-                _LOGGER.error("Invalid season mode: %s", mode)
-                return
+            mode = call.data["mode"]  # validated by SET_SEASON_MODE_SCHEMA
             is_cooling = mode == "cooling"
             _LOGGER.info("Set season mode service called: %s", mode)
             async with _get_service_lock(hass):
@@ -571,8 +569,12 @@ async def _async_finish_setup(
 
         hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
         hass.services.async_register(DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)
-        hass.services.async_register(DOMAIN, SERVICE_SET_HOME_STATE, handle_set_home_state)
-        hass.services.async_register(DOMAIN, SERVICE_SET_SEASON_MODE, handle_set_season_mode)
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_HOME_STATE, handle_set_home_state, schema=SET_HOME_STATE_SCHEMA
+        )
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_SEASON_MODE, handle_set_season_mode, schema=SET_SEASON_MODE_SCHEMA
+        )
         hass.services.async_register(DOMAIN, SERVICE_ALL_LIGHTS_OFF, handle_all_lights_off)
         hass.services.async_register(DOMAIN, SERVICE_ALL_BLINDS_CLOSE, handle_all_blinds_close)
         hass.services.async_register(DOMAIN, SERVICE_ALL_BLINDS_OPEN, handle_all_blinds_open)

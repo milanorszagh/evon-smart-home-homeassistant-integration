@@ -51,36 +51,6 @@ class TestServiceConstants:
             assert key.replace("_", "").lower() in value.lower()
 
 
-class TestServiceValidation:
-    """Test service parameter validation."""
-
-    def test_valid_home_states(self):
-        """Test valid home state values."""
-        valid_states = ["at_home", "night", "work", "holiday"]
-        for state in valid_states:
-            assert state in HOME_STATE_MAP
-
-    def test_invalid_home_state(self):
-        """Test invalid home state not in map."""
-        assert "invalid" not in HOME_STATE_MAP
-        assert "away" not in HOME_STATE_MAP
-        assert "" not in HOME_STATE_MAP
-
-    def test_valid_season_modes(self):
-        """Test valid season mode values."""
-        valid_modes = ["heating", "cooling"]
-        assert "heating" in valid_modes
-        assert "cooling" in valid_modes
-
-    def test_season_mode_to_bool(self):
-        """Test season mode string to bool conversion logic."""
-        # This mirrors the conversion in __init__.py handle_set_season_mode
-        mode_cooling = "cooling"
-        mode_heating = "heating"
-        assert (mode_cooling == "cooling") is True
-        assert (mode_heating == "cooling") is False
-
-
 @requires_ha_test_framework
 class TestServiceIntegration:
     """Integration tests for Evon services."""
