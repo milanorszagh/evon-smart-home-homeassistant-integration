@@ -36,6 +36,12 @@ export const EVON_HOST = process.env.EVON_HOST;
 export const EVON_USERNAME = process.env.EVON_USERNAME || "";
 
 const EVON_PASSWORD_RAW = process.env.EVON_PASSWORD || "";
+/**
+ * Whether EVON_PASSWORD was set at all. EVON_PASSWORD below is the encoded value, and
+ * the hash of an empty password is a valid-looking 88-character string, so a missing
+ * password can only be detected here.
+ */
+export const EVON_PASSWORD_SET = EVON_PASSWORD_RAW.length > 0;
 const forceEncoded = process.env.EVON_PASSWORD_ENCODED === "true";
 const forceRaw = process.env.EVON_PASSWORD_ENCODED === "false";
 export const EVON_PASSWORD =
