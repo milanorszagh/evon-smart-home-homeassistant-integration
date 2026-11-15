@@ -527,7 +527,7 @@
       "message": "{name} konnte nicht gesteuert werden: {error}"
     },
     "service_failed": {
-      "message": "Dienstaufruf fehlgeschlagen: {error}"
+      "message": "Aktion fehlgeschlagen: {error}"
     },
     "not_evon_camera": {
       "message": "{entity_id} ist keine Evon-Kamera"
