@@ -229,7 +229,7 @@ TQ-CTRL-5); no test was skipped or weakened to make the suite pass.
 
 | Check | Baseline (d2726fc) | Final (HEAD) |
 |---|---|---|
-| `pytest` ×3 | 1532 passed | **1898 passed ×3** (42–44 s each, no flakes) |
+| `pytest` ×3 | 1532 passed | **1898 passed ×3** (42–44 s each, no flakes); 1917 after the follow-up fixes |
 | Coverage line+branch | 84.9 % | **93.2 %** |
 | `ruff check` / `format --check` | clean | clean |
 | eslint / tsc | clean | clean |
@@ -310,10 +310,31 @@ unreachable `> 65535` port check was removed — `urlparse` already rejects it).
 - Anything requiring the live controller (hardware behaviour of group blinds, `IsOn`
   semantics, initial values on subscribe): out of scope by design.
 
+## Follow-up with the maintainer (2026-11-15) — live checks and three more fixes
+
+The maintainer explained the climate semantics (`IsOn` = heating/cooling currently running,
+decided by the controller around the target; Season Mode writes are reverted by the building's
+central setting on this high-rise installation, keep the select anyway) and allowed tests on the
+live HA (any device except the master-bedroom blind). Only documented reads/commands were used;
+no undocumented RPC was sent.
+
+| Finding | Live evidence | Result | Commit |
+|---|---|---|---|
+| CTRL-5 | 0 of 15 139 recorded states of `climate.raumklima_zi2` (2 weeks) and 0 of 7 291 of `climate.raumklima_wz` had `IsOn` true, so every thermostat showed **Off** permanently; controller: `HysteresisHeat`/`HysteresisCool` = 1 | `hvac_mode` follows the preset (away = off, comfort/eco = heat/cool by season), `hvac_action` idle for a closed valve. Supersedes the 2026-07 won't-fix RV-D2 — **drop the commit if that decision still stands** | e6d3161 |
+| CTRL-7 | No colour-temperature light on the reference system — not testable | Fixed by HA contract (`light.turn_on` must switch the light on); an already-lit light gets no extra `SwitchOn` | df1431e |
+| COORD-2 | Journal: after each (re)subscribe (2026-11-14 21:55, 22:27, 2026-11-15 03:50) **all 34 buttons** fired `single_press` ~0.5 s after the reply; the initial values arrive between `RegisterValuesChanged` and its reply | Snapshot values are stored but not fed to the press detector (`EvonWsClient.receiving_initial_values`) | b24db1f |
+| CTRL-1 | The only group `BlindGroup2038` "Beschattung zentral" contains all 7 blinds incl. the master bedroom → `Base.bBlind.*All` is equivalent here; `<group>.Open` could not be tried without moving that blind | Still open (Needs decision) | — |
+
+Deployed to the live HA (2026.11.1) at 08:18 after backing up the installed 1.24.0 to
+`/config/evon_backup_1.24.0`: all six thermostats show Heat / Idle / Eco; after the restart and
+after `evon.reconnect_websocket` the journal shows 34 × "Ignoring initial IsOn" and **0** button
+events; `climate.set_hvac_mode off` on Zi1 stayed Off/away past 40 s (ModeSaved 2 on the
+controller), restored to Eco afterwards; no errors. Not verified: a real physical press after
+the fix (needs a person at a wall button).
+
 ## What I could not check
-- Nothing was run against the live Evon controller or Home Assistant (deliberately; see the
-  memory note about undocumented WS RPCs). The NET-1 / NET-6 / COORD-2 / CTRL-1/5/7 behaviour
-  on real hardware is unverified.
+- During the review itself nothing was run against the live system; see the follow-up above
+  for the live checks done afterwards. NET-1 / NET-6 remain unverified on hardware.
 - hassfest and HACS validation were not run locally (Docker); CI runs them.
 - The CI matrix (Ubuntu + macOS, Node 24 + 26) was not run; only macOS / Python 3.14.8 /
   local Node.
@@ -323,10 +344,7 @@ unreachable `> 65535` port check was removed — `urlparse` already rejects it).
 
 | ID | Item | Why not fixed directly |
 |---|---|---|
-| CTRL-1 | Blind-group open/close/stop use `Base.bBlind.*All` (moves every blind) while position/tilt target the group | Correct target depends on hardware behaviour of `<group>.Open`; needs a check on the controller by the maintainer (probing undocumented calls on the live controller is off-limits, see memory note on WS RPCs) |
-| CTRL-5 | Climate HVAC mode is commanded via presets but confirmed via `IsOn` | Needs real data on what `IsOn` means for `WriteFreezeMode`; changes user-visible HVAC semantics |
-| CTRL-7 | Colour-temperature-only `turn_on` on an off RGBW light never sends `SwitchOn` | Depends on whether `SetColorTemp` powers the light on |
-| COORD-2 | Possible phantom `single_press` on every WS (re)subscribe from initial `IsOn=False` values | Depends on whether the controller sends initial values for `SmartCOM.Switch`; check the journal for `Button event fired … single_press` right after `Subscribed to N instances`. The obvious fix (ignore orphan `False`) would break the documented "swallowed first True" double-press pattern |
+| CTRL-1 | Blind-group open/close/stop use `Base.bBlind.*All` (moves every blind) while position/tilt target the group | Correct target depends on hardware behaviour of `<group>.Open`; on the reference system the only group contains every blind (incl. the partly broken master-bedroom one), so the current behaviour is equivalent there and `<group>.Open` could not be tried. Group members are listed in the group's `ConnectedBlinds` |
 | COORD-9 | `energy_today` lags ≤1 h (hourly statistics) and is `None` 00:00–01:00 | Changing it alters values existing users' dashboards show (Architecture Decision 5) |
 | COORD-20 | Cached data is served forever once the controller is down | Product decision (stale-but-available vs unavailable) |
 | MEDIA-11 | `energy_today` / `energy_this_month` are `TOTAL` without `last_reset` | Changing state class / adding `last_reset` changes recorded long-term statistics |
