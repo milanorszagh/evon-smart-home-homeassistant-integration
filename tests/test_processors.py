@@ -1655,6 +1655,16 @@ class TestProcessorEdgeCases:
         assert process_climates({"C1": {}}, instances, self._get_room_name, False)[0]["mode_saved"] == 4
         assert process_climates({"C1": {}}, instances, self._get_room_name, True)[0]["mode_saved"] == 7
 
+    def test_climate_mode_saved_default_follows_the_rooms_cooling_mode(self):
+        """The preset is read with the room's CoolingMode, so the default must match it."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        cooling_room = {"C1": {"CoolingMode": True}}
+        heating_room = {"C1": {"CoolingMode": False}}
+        assert process_climates(cooling_room, instances, self._get_room_name, False)[0]["mode_saved"] == 7
+        assert process_climates(heating_room, instances, self._get_room_name, True)[0]["mode_saved"] == 4
+
     def test_climate_heating_min_max_includes_protection(self):
         """Heating mode min_temp considers protection_temp."""
         from custom_components.evon.coordinator.processors.climate import process_climates

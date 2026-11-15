@@ -88,10 +88,16 @@ def process_climates(
                 "eco_temp": eco_temp,
                 "protection_temp": protection_temp,
                 # ClimateControlUniversal uses ModeSaved, ClimateControl uses MainState;
-                # without either, assume the comfort preset of the current season
+                # without either, assume the comfort preset of the room's season
+                # (CoolingMode, which the preset mapping uses; the global one if absent)
                 "mode_saved": details.get(
                     "ModeSaved",
-                    details.get("MainState", EVON_MODE_COMFORT_COOLING if season_mode else EVON_MODE_COMFORT_HEATING),
+                    details.get(
+                        "MainState",
+                        EVON_MODE_COMFORT_COOLING
+                        if details.get("CoolingMode", season_mode)
+                        else EVON_MODE_COMFORT_HEATING,
+                    ),
                 ),
                 "is_cooling": details.get("CoolingMode", False),
                 "cooling_enabled": not details.get("DisableCooling", True),
