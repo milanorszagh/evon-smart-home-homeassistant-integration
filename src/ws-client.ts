@@ -909,9 +909,11 @@ export async function wsControlLight(
 }
 
 /**
- * Control a blind via WebSocket using CallMethod MoveToPosition.
- * When setting only position or angle, the other value defaults to the current cached value
- * or 0 if unknown. For best results, provide both angle and position.
+ * Control a blind via WebSocket using CallMethod MoveToPosition([angle, position]).
+ * MoveToPosition always sets both values. When only position or angle is given, the
+ * other one is read from the blind first (Position / Angle), so a position-only call
+ * keeps the current tilt and vice versa; if that value cannot be read, the call throws
+ * instead of sending 0 (angle 0 / position 0 = fully open). Pass both to skip the read.
  */
 export async function wsControlBlind(
   instanceId: string,
@@ -927,7 +929,24 @@ export async function wsControlBlind(
   } else if (options.action === "stop") {
     await client.stopBlind(instanceId);
   } else if (options.position !== undefined || options.angle !== undefined) {
-    await client.moveBlindToPosition(instanceId, options.angle ?? 0, options.position ?? 0);
+    let { angle, position } = options;
+    if (angle === undefined || position === undefined) {
+      const values = await client.getPropertyValues([{ Instanceid: instanceId, Properties: ["Position", "Angle"] }]);
+      const current = values[instanceId] ?? {};
+      if (angle === undefined) {
+        if (typeof current.Angle !== "number") {
+          throw new Error(`Cannot read the current angle of ${instanceId}; pass both angle and position`);
+        }
+        angle = current.Angle;
+      }
+      if (position === undefined) {
+        if (typeof current.Position !== "number") {
+          throw new Error(`Cannot read the current position of ${instanceId}; pass both angle and position`);
+        }
+        position = current.Position;
+      }
+    }
+    await client.moveBlindToPosition(instanceId, angle, position);
   }
 }
 
@@ -1072,7 +1091,11 @@ export async function wsControlBathroomRadiator(
   if (options.on === true) {
     await client.setBathroomRadiatorOn(instanceId);
   } else if (options.on === false) {
-    // Toggle off - SwitchOff doesn't work via WS, use Switch to toggle
-    await client.toggleBathroomRadiator(instanceId);
+    // SwitchOff is ignored by radiators, so "off" is a Switch toggle, which would turn
+    // a radiator that is already off ON. Toggle only when it reports Output = true.
+    const values = await client.getPropertyValues([{ Instanceid: instanceId, Properties: ["Output"] }]);
+    if (values[instanceId]?.Output === true) {
+      await client.toggleBathroomRadiator(instanceId);
+    }
   }
 }

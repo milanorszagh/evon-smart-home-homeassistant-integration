@@ -355,3 +355,53 @@ test("WS: events of a replaced socket do not touch the new socket's state (MCP-1
   releaseSecond();
   assert.equal(await within(3000, call, "new request"), "second");
 });
+
+// ---------------------------------------------------------------------------
+// Convenience wrappers
+// ---------------------------------------------------------------------------
+
+async function singletonWithStubs({ values = {} } = {}) {
+  const mod = await importFresh(WS_CLIENT_URL);
+  const client = mod.getWsClient();
+  const calls = [];
+  client.connect = async () => {};
+  client.callMethod = async (instanceId, method, params = []) => { calls.push({ instanceId, method, params }); };
+  client.getPropertyValues = async (subs) => {
+    const out = {};
+    for (const s of subs) if (values[s.Instanceid]) out[s.Instanceid] = values[s.Instanceid];
+    return out;
+  };
+  return { mod, calls };
+}
+
+test("wsControlBlind keeps the current tilt when only a position is given (MCP-16)", async () => {
+  const { mod, calls } = await singletonWithStubs({ values: { B1: { Position: 70, Angle: 40 } } });
+  await mod.wsControlBlind("B1", { position: 30 });
+  await mod.wsControlBlind("B1", { angle: 10 });
+  await mod.wsControlBlind("B1", { position: 5, angle: 60 });
+  assert.deepEqual(calls.map((c) => [c.method, c.params]), [
+    ["MoveToPosition", [40, 30]],
+    ["MoveToPosition", [10, 70]],
+    ["MoveToPosition", [60, 5]],
+  ]);
+});
+
+test("wsControlBlind refuses to guess when the current value cannot be read (MCP-16)", async () => {
+  const { mod, calls } = await singletonWithStubs({ values: {} });
+  await assert.rejects(mod.wsControlBlind("B1", { position: 30 }), /current angle/i);
+  assert.deepEqual(calls, []);
+});
+
+test("wsControlBathroomRadiator off toggles only a radiator that is on", async () => {
+  let { mod, calls } = await singletonWithStubs({ values: { R1: { Output: false } } });
+  await mod.wsControlBathroomRadiator("R1", { on: false });
+  assert.deepEqual(calls, [], "Switch on a radiator that is off would turn it on");
+
+  ({ mod, calls } = await singletonWithStubs({ values: { R1: { Output: true } } }));
+  await mod.wsControlBathroomRadiator("R1", { on: false });
+  assert.deepEqual(calls.map((c) => c.method), ["Switch"]);
+
+  ({ mod, calls } = await singletonWithStubs({ values: { R1: { Output: true } } }));
+  await mod.wsControlBathroomRadiator("R1", { on: true });
+  assert.deepEqual(calls.map((c) => c.method), ["SwitchOneTime"]);
+});
