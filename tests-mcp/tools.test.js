@@ -157,6 +157,41 @@ test("bathroom_radiator_control toggle sends Switch", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// light_control_all: one Base.ehLight group command. The per-light fallback only
+// runs when the controller provably rejected the group command (an HTTP error
+// reply); after a timeout the command may already be executing (AGENTS.md Note #6).
+// ---------------------------------------------------------------------------
+
+test("light_control_all sends one Base.ehLight group command", async () => {
+  await callTool("light_control_all", { action: "off" });
+  assert.deepEqual(api.calls(), [{ path: "/api/instances/Base.ehLight/SwitchAllOff", body: [] }]);
+  api.reset();
+  await callTool("light_control_all", { action: "on" });
+  assert.deepEqual(api.calls(), [{ path: "/api/instances/Base.ehLight/SwitchAllOn", body: [] }]);
+});
+
+test("light_control_all falls back to per-light commands when the group command is rejected", async () => {
+  api.onMethod = (id) => (id === "Base.ehLight" ? new Response("", { status: 404 }) : undefined);
+  const text = await callTool("light_control_all", { action: "off" });
+  assert.deepEqual(api.calls().map((c) => c.path).sort(), [
+    "/api/instances/Base.ehLight/SwitchAllOff",
+    "/api/instances/SC1_M01.Light1/AmznTurnOff",
+    "/api/instances/SC1_M01.Light2/AmznTurnOff",
+  ]);
+  assert.match(text, /Kitchen: success/);
+  assert.match(text, /Hall relay: success/);
+});
+
+test("light_control_all does not re-send per light after the group command timed out", async () => {
+  api.onMethod = (id) => {
+    if (id === "Base.ehLight") throw Object.assign(new Error("This operation was aborted"), { name: "AbortError" });
+    return undefined;
+  };
+  await assert.rejects(callTool("light_control_all", { action: "off" }), /timeout/i);
+  assert.deepEqual(api.calls().map((c) => c.path), ["/api/instances/Base.ehLight/SwitchAllOff"]);
+});
+
+// ---------------------------------------------------------------------------
 // Bulk commands: the controller executes a session's commands one after another
 // (AGENTS.md Note #6), so the MCP server keeps at most 2 in flight, like HA.
 // ---------------------------------------------------------------------------

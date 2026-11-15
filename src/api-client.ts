@@ -7,6 +7,25 @@ import { API_TIMEOUT_MS, CANONICAL_TO_HTTP_METHOD, TOKEN_VALIDITY_DAYS } from ".
 import { performLogin } from "./auth.js";
 import type { ApiResponse } from "./types.js";
 
+/** The controller answered with an HTTP error status, i.e. it received and rejected the request. */
+export class ApiHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiHttpError";
+  }
+}
+
+/** True when `error` (or one of its causes) is an HTTP error reply from the controller. */
+export function isHttpRejection(error: unknown): boolean {
+  for (let e: unknown = error; e instanceof Error; e = e.cause) {
+    if (e instanceof ApiHttpError) return true;
+  }
+  return false;
+}
+
 let currentToken: string | null = null;
 let tokenExpiry: number = 0;
 let pendingLogin: Promise<string> | null = null;
@@ -90,7 +109,7 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    throw new Error(`API request failed: ${response.status}`);
+    throw new ApiHttpError(`API request failed: ${response.status}`, response.status);
   }
 
   let json: unknown;
