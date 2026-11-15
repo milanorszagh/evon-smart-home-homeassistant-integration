@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Połącz ponownie WebSocket",
-      "description": "Połącz ponownie połączenie WebSocket z systemem Evon. Użyj tego, jeśli aktualizacje w czasie rzeczywistym przestaną działać."
+      "description": "Nawiąż ponownie połączenie WebSocket z systemem Evon. Użyj tego, jeśli aktualizacje w czasie rzeczywistym przestaną działać."
     },
     "set_home_state": {
       "name": "Ustaw stan domu",
@@ -96,7 +96,7 @@
         "step": {
           "confirm": {
             "title": "Przestarzałe encje zostały usunięte",
-            "description": "Integracja Evon usunęła {count} encji, które nie istnieją już w Twoim systemie Evon.\n\nUsunięte encje: {entities}\n\nMoże się to zdarzyć, gdy urządzenia są usuwane lub zmieniane nazwy w konfiguracji Evon. Nie jest wymagane żadne działanie - to tylko powiadomienie informacyjne."
+            "description": "Integracja Evon usunęła {count} encji, które nie istnieją już w Twoim systemie Evon.\n\nUsunięte encje: {entities}\n\nMoże się to zdarzyć, gdy urządzenia są usuwane lub zmieniane są ich nazwy w konfiguracji Evon. Nie jest wymagane żadne działanie - to tylko powiadomienie informacyjne."
           }
         }
       }
@@ -124,7 +124,7 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "ring": "Dzwonek"
+              "ring": "Dzwonienie"
             }
           }
         }
@@ -261,8 +261,8 @@
       "season_mode": {
         "name": "Tryb sezonu",
         "state": {
-          "heating": "Ogrzewanie (Zima)",
-          "cooling": "Chłodzenie (Lato)"
+          "heating": "Ogrzewanie (zima)",
+          "cooling": "Chłodzenie (lato)"
         }
       },
       "home_state": {
@@ -299,8 +299,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Ogrzewanie (Zima)",
-        "cooling": "Chłodzenie (Lato)"
+        "heating": "Ogrzewanie (zima)",
+        "cooling": "Chłodzenie (lato)"
       }
     }
   },
@@ -317,7 +317,7 @@
         }
       },
       "local": {
-        "title": "Połączenie sieciowe lokalne",
+        "title": "Połączenie w sieci lokalnej",
         "description": "Wprowadź szczegóły lokalnego połączenia Evon Smart Home. Adres IP można znaleźć w routerze lub ustawieniach systemu Evon.",
         "data": {
           "host": "URL hosta lub adres IP",
