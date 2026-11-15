@@ -23,8 +23,11 @@ edit package.json                           # Change "version": "X.Y.Z"
 npm install --package-lock-only             # Sync package-lock.json
 
 # 2. Commit the version bump AND the changelog entries
-#    - CHANGELOG.md: the version's section must exist; replace "Unreleased" in its
-#      heading with today's date and point its compare link at the tag
+#    - CHANGELOG.md: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today),
+#      change the `[Unreleased]: …/compare/vPREV...HEAD` link at the bottom to
+#      `[X.Y.Z]: …/compare/vPREV...vX.Y.Z` and add a fresh
+#      `[Unreleased]: …/compare/vX.Y.Z...HEAD` above it (the awk in step 4 only finds
+#      the section once its heading carries the version)
 #    - README.md: one row in the Version History table (version, date, highlights)
 #    (the release tag must contain both — HACS renders README from the tag)
 git add custom_components/evon/manifest.json pyproject.toml package.json package-lock.json CHANGELOG.md README.md
