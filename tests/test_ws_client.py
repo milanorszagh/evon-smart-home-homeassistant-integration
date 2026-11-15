@@ -1057,9 +1057,20 @@ class TestWebSocketControlFindings:
         The method name is appended to the instance ID with a dot, and params
         is the second element of the args array.
         """
-        # This is tested implicitly by the ws_client.call_method implementation
-        # which uses f"{instance_id}.{method}" format
-        pass
+        client, sock = _connected_client()
+
+        async def run():
+            task = asyncio.create_task(client.call_method("SC1_M09.Blind2", "Open"))
+            await asyncio.sleep(0)
+            frame = json.loads(sock.send_str.await_args.args[0])
+            _reply(client, frame["request"]["sequenceId"], None)
+            assert await task is True
+            return frame
+
+        frame = asyncio.run(run())
+        assert frame["methodName"] == "CallWithReturn"
+        assert frame["request"]["methodName"] == "CallMethod"
+        assert frame["request"]["args"] == ["SC1_M09.Blind2.Open", []]
 
     def test_setvalue_on_blind_position_does_not_work(self):
         """TRAP: SetValue on blind Position updates UI but hardware doesn't move.
@@ -1244,17 +1255,11 @@ class TestClimateWebSocketControl:
         - Heating: away=2, eco=3, comfort=4
         - Cooling: away=5, eco=6, comfort=7
         """
-        # Document that ModeSaved values differ by season
-        heating_presets = {"away": 2, "eco": 3, "comfort": 4}
-        cooling_presets = {"away": 5, "eco": 6, "comfort": 7}
+        # The production tables climate.py reads ModeSaved/MainState through.
+        from custom_components.evon.const import EVON_PRESET_COOLING, EVON_PRESET_HEATING
 
-        # Verify correct values
-        assert heating_presets["away"] == 2
-        assert heating_presets["eco"] == 3
-        assert heating_presets["comfort"] == 4
-        assert cooling_presets["away"] == 5
-        assert cooling_presets["eco"] == 6
-        assert cooling_presets["comfort"] == 7
+        assert EVON_PRESET_HEATING == {2: "away", 3: "eco", 4: "comfort"}
+        assert EVON_PRESET_COOLING == {5: "away", 6: "eco", 7: "comfort"}
 
     def test_global_preset_methods_on_base_thermostat(self):
         """Document global preset methods on Base.ehThermostat.
@@ -1264,11 +1269,28 @@ class TestClimateWebSocketControl:
         - Base.ehThermostat.AllNightMode([]) - all to eco
         - Base.ehThermostat.AllFreezeMode([]) - all to away
 
-        These are not mapped in the integration as we use individual thermostat control.
+        They have no WS mapping, so EvonApi.all_climate_* send them over HTTP.
         """
-        # These methods exist on Base.ehThermostat, not individual climate controls
-        # Document for reference but not implemented in WsControlMapping
-        pass
+        from custom_components.evon.api import EvonApi
+
+        api = EvonApi(host="http://192.168.1.100", username="u", password="p")
+        api._request = AsyncMock(return_value={})
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)
+        api.set_ws_client(mock_ws)
+
+        async def run():
+            await api.all_climate_comfort()
+            await api.all_climate_eco()
+            await api.all_climate_away()
+
+        asyncio.run(run())
+        assert [c.args[:2] for c in api._request.await_args_list] == [
+            ("POST", "/instances/Base.ehThermostat/AllDayMode"),
+            ("POST", "/instances/Base.ehThermostat/AllNightMode"),
+            ("POST", "/instances/Base.ehThermostat/AllFreezeMode"),
+        ]
 
 
 class TestNewFeatures:
@@ -2068,47 +2090,6 @@ class TestWsClientConnectionState:
             client._get_valid_session()
 
 
-class TestWsReconnectDelay:
-    """Tests for WebSocket reconnect delay calculation."""
-
-    def test_calculate_reconnect_delay_within_bounds(self):
-        """Test reconnect delay is within expected bounds."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 10.0
-        max_delay = 60.0
-
-        # Run multiple times to test randomness
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            # Should be within ±25% of base (7.5 to 12.5)
-            assert 7.5 <= delay <= 12.5
-            # Should not exceed max
-            assert delay <= max_delay
-
-    def test_calculate_reconnect_delay_respects_max(self):
-        """Test reconnect delay doesn't exceed max."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 100.0
-        max_delay = 60.0
-
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            assert delay <= max_delay
-
-    def test_calculate_reconnect_delay_minimum_one_second(self):
-        """Test reconnect delay is at least 1 second."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 0.5
-        max_delay = 60.0
-
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            assert delay >= 1.0
-
-
 class TestWsPendingRequestsLimit:
     """Tests for WebSocket pending requests limit."""
 
@@ -2212,10 +2193,17 @@ class TestWsReceiveTimeout:
         receive timeout would tear down and reconnect such systems every
         few minutes. Dead peers are detected by the aiohttp heartbeat.
         """
-        import inspect
+        from custom_components.evon import ws_client as ws_mod
 
-        source = inspect.getsource(EvonWsClient._handle_messages)
-        assert "asyncio.timeout" not in source
+        client, sock = _connected_client()
+        sock.receive = AsyncMock(return_value=_frame(aiohttp.WSMsgType.TEXT, '["Connected"]'))
+        with (
+            patch.object(ws_mod.asyncio, "timeout", side_effect=AssertionError("receive wrapped in a timeout")),
+            patch.object(ws_mod.asyncio, "wait_for", side_effect=AssertionError("receive wrapped in a timeout")),
+        ):
+            asyncio.run(client._handle_messages())
+        sock.receive.assert_awaited_once()
+        assert client.is_connected
 
     @pytest.mark.asyncio
     async def test_connect_passes_heartbeat_to_ws_connect(self):
@@ -2841,29 +2829,36 @@ class TestWsClientMetrics:
         assert client.avg_response_time_ms is None
         assert client.connection_uptime == 0.0
 
-    def test_connected_at_set_on_connect(self):
-        """connected_at should be set when connection established."""
-        client = EvonWsClient(
-            host="http://192.168.1.100",
-            username="user",
-            password="pass",
-        )
-        assert client._connected_at == 0.0
-        # Simulate connection
-        client._connected = True
-        client._connected_at = 100.0
-        assert client._connected_at == 100.0
+    @pytest.mark.asyncio
+    async def test_reconnect_count_and_uptime_through_run_loop(self):
+        """The first handshake is a connect, every later one a reconnect (driven through
+        the real _run_loop and handshake, not by setting the counters)."""
+        client = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+        connects = 0
 
-    def test_reconnect_count_increments(self):
-        """reconnect_count should increment on each reconnection."""
-        client = EvonWsClient(
-            host="http://192.168.1.100",
-            username="user",
-            password="pass",
-        )
-        client._reconnect_count = 0
-        client._reconnect_count += 1
-        assert client.reconnect_count == 1
+        async def fake_connect():
+            nonlocal connects
+            connects += 1
+            sock = MagicMock()
+            sock.closed = False
+            sock.close = AsyncMock()
+            frames = [_frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), _frame(aiohttp.WSMsgType.CLOSE, 1000)]
+            if connects >= 3:
+                client._running = False
+            sock.receive = AsyncMock(side_effect=frames)
+            client._ws = sock
+            return True
+
+        client.connect = fake_connect
+        with patch("custom_components.evon.ws_client.asyncio.sleep", AsyncMock()):
+            client._running = True
+            await asyncio.wait_for(client._run_loop(), 2)
+        if client._cleanup_task:
+            client._cleanup_task.cancel()
+
+        assert connects == 3
+        assert client.reconnect_count == 2
+        assert client._connected_at > 0
 
     def test_avg_response_time_none_when_empty(self):
         """avg_response_time_ms should be None when no responses tracked."""

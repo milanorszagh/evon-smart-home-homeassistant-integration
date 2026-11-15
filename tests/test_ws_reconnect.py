@@ -9,38 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 
-from custom_components.evon.ws_client import (
-    EvonWsClient,
-    _calculate_reconnect_delay,
-)
-
-
-class TestCalculateReconnectDelay:
-    """Tests for the reconnect delay calculation."""
-
-    def test_delay_within_bounds(self):
-        """Test that delay is always between 1.0 and max_delay."""
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(5.0, 300.0)
-            assert 1.0 <= delay <= 300.0
-
-    def test_delay_with_small_base(self):
-        """Test delay with a very small base stays above 1.0."""
-        for _ in range(50):
-            delay = _calculate_reconnect_delay(0.5, 300.0)
-            assert delay >= 1.0
-
-    def test_delay_capped_at_max(self):
-        """Test delay is capped at max_delay."""
-        for _ in range(50):
-            delay = _calculate_reconnect_delay(400.0, 300.0)
-            assert delay <= 300.0
-
-    def test_jitter_varies(self):
-        """Test that jitter produces varying results."""
-        delays = {_calculate_reconnect_delay(10.0, 300.0) for _ in range(50)}
-        # With jitter, we should get multiple distinct values
-        assert len(delays) > 1
+from custom_components.evon.ws_client import EvonWsClient
 
 
 class TestRunLoopReconnection:
@@ -70,11 +39,12 @@ class TestRunLoopReconnection:
 
     @pytest.mark.asyncio
     async def test_reconnect_with_backoff(self):
-        """Test that failed connections trigger exponential backoff."""
+        """Failed connects back off exponentially from the default up to the cap
+        (jitter neutralised; sleeps observed through the module's own asyncio)."""
         client = self._make_client()
 
         connect_attempts = 0
-        max_attempts = 3
+        max_attempts = 9
 
         async def mock_connect():
             nonlocal connect_attempts
@@ -84,22 +54,20 @@ class TestRunLoopReconnection:
             return False
 
         client.connect = mock_connect
-
-        # Patch sleep to avoid actual waiting
         sleep_delays = []
 
         async def mock_sleep(delay):
             sleep_delays.append(delay)
 
-        with patch("asyncio.sleep", side_effect=mock_sleep):
+        with (
+            patch("custom_components.evon.ws_client.asyncio.sleep", side_effect=mock_sleep),
+            patch("custom_components.evon.ws_client.random.random", return_value=0.5),
+        ):
             client._running = True
             await client._run_loop()
 
         assert connect_attempts == max_attempts
-        # Should have sleep calls with increasing delays (backoff)
-        assert len(sleep_delays) >= 2
-        # Second delay base should be larger than first (exponential backoff)
-        # Due to jitter the actual values vary, but the base doubles
+        assert sleep_delays == [5, 10, 20, 40, 80, 160, 300, 300, 300]
 
     @pytest.mark.asyncio
     async def test_reconnect_delay_resets_on_success(self):
