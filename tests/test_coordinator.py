@@ -1604,3 +1604,85 @@ class TestPollDetailPrefetch:
         await hass.async_block_till_done()
 
         assert max_in_flight == POLL_DETAIL_MAX_IN_FLIGHT
+
+
+@requires_ha_test_framework
+class TestWebSocketReconnect:
+    """``evon.reconnect_websocket`` = async_shutdown_websocket + async_setup_websocket.
+
+    The new WS client starts without stored subscriptions, so setup must subscribe
+    the known instances again; otherwise the socket is "connected" (poll slows
+    down to WS_POLL_INTERVAL) but no push update ever arrives (COORD-1).
+    """
+
+    @pytest.fixture
+    def mock_config_entry(self) -> MockConfigEntry:
+        """Create a mock config entry."""
+        return MockConfigEntry(
+            domain="evon",
+            title="Evon Smart Home",
+            data={
+                "host": TEST_HOST,
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+            },
+            options={
+                "scan_interval": 30,
+                "sync_areas": False,
+                "http_only": True,  # setup without a socket; WS is faked below
+            },
+            entry_id="test_ws_reconnect_entry",
+        )
+
+    @staticmethod
+    def _fake_ws_client_class(created: list):
+        class _FakeWsClient:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+                self.subscribed: list | None = None
+                created.append(self)
+
+            async def start(self):
+                return None
+
+            async def stop(self):
+                return None
+
+            async def subscribe_instances(self, subscriptions):
+                self.subscribed = subscriptions
+
+        return _FakeWsClient
+
+    async def test_reconnect_resubscribes_and_keeps_grace_cache(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        from unittest.mock import patch
+
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        coordinator.set_use_websocket(True)
+        created: list = []
+        session = async_get_clientsession(hass)
+
+        with patch("custom_components.evon.ws_client.EvonWsClient", self._fake_ws_client_class(created)):
+            await coordinator.async_setup_websocket(session, TEST_HOST, TEST_USERNAME, TEST_PASSWORD)
+            initial = created[-1].subscribed
+            assert initial, "setup after a poll must subscribe the known instances"
+
+            # The service's reconnect sequence.
+            await coordinator.async_shutdown_websocket()
+            await coordinator.async_setup_websocket(session, TEST_HOST, TEST_USERNAME, TEST_PASSWORD)
+
+        assert len(created) == 2
+        assert created[1].subscribed == initial
+        # The 3-failure grace cache survives the reconnect: a transient poll error
+        # right after it still returns the last good data.
+        assert coordinator._last_successful_data is not None

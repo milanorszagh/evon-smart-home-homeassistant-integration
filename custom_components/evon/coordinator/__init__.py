@@ -937,10 +937,12 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._button_detector is not None:
                 self._button_detector.cancel_all_timers()
                 self._button_detector = None
-            # Clear caches (rebuilt on next _async_update_data call)
-            self._instances_cache = []
+            # Keep _instances_cache and _last_successful_data: the
+            # reconnect_websocket service calls async_setup_websocket right after
+            # this, and it subscribes the new client from _instances_cache (an
+            # empty cache left the socket connected but subscribed to nothing).
+            # The cached data keeps the transient-failure grace period alive.
             self._rooms_cache = {}
-            self._last_successful_data = None
 
     def _handle_ws_connection_state(self, connected: bool) -> None:
         """Handle WebSocket connection state changes.
