@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 import pytest
 import yaml
@@ -86,3 +87,30 @@ def test_websocket_status_sensor_states_are_translated():
         states = data["entity"]["sensor"]["websocket_status"].get("state", {})
         assert set(states) == {"connected", "disconnected", "disabled"}, f"{lang}: websocket_status states"
         assert all(value.strip() for value in states.values()), f"{lang}: empty websocket_status state label"
+
+
+def _leaf_values(node: dict, prefix: str = "") -> dict[str, str]:
+    values: dict[str, str] = {}
+    for key, value in node.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            values |= _leaf_values(value, path)
+        else:
+            values[path] = value
+    return values
+
+
+_PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+
+
+@pytest.mark.parametrize("lang", sorted(TRANSLATIONS))
+def test_every_language_uses_the_same_placeholders(lang):
+    """HA fills {placeholders} by name: a translated, dropped or invented one
+    shows up literally (or loses the value) in that language only (I18N-50)."""
+    expected = {path: set(_PLACEHOLDER.findall(text)) for path, text in _leaf_values(STRINGS).items()}
+    mismatches = {
+        path: (sorted(expected.get(path, set())), sorted(set(_PLACEHOLDER.findall(text))))
+        for path, text in _leaf_values(TRANSLATIONS[lang]).items()
+        if set(_PLACEHOLDER.findall(text)) != expected.get(path, set())
+    }
+    assert not mismatches, f"{lang}: placeholder mismatch (strings.json, {lang}) {mismatches}"
