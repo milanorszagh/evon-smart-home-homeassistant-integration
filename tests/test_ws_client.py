@@ -2682,36 +2682,146 @@ class TestFireAndForgetErrorHandling:
             await client._send_fire_and_forget("TestMethod", [])
 
 
-class TestWsLoginTimeout:
-    """Tests for WebSocket login timeout."""
+def _login_session(status=200, headers=None, raises=None):
+    response = MagicMock()
+    response.status = status
+    response.headers = headers or {}
+    context = MagicMock()
+    if raises is not None:
+        context.__aenter__ = AsyncMock(side_effect=raises)
+    else:
+        context.__aenter__ = AsyncMock(return_value=response)
+    context.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.closed = False
+    session.post = MagicMock(return_value=context)
+    return session
 
-    def test_login_has_timeout_parameter(self):
-        """Test that _login passes a timeout to session.post."""
-        import inspect
 
-        source = inspect.getsource(EvonWsClient._login)
-        # Should include timeout parameter in session.post call
-        assert "timeout=" in source
-        assert "DEFAULT_LOGIN_TIMEOUT" in source
+class TestWsLogin:
+    """The WebSocket's own HTTP login (decides whether the WS ever connects)."""
 
-    def test_default_login_timeout_imported(self):
-        """Test that DEFAULT_LOGIN_TIMEOUT is imported in ws_client."""
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "expected"),
+        [
+            (200, {"x-elocs-token": "tok"}, "tok"),
+            (302, {"x-elocs-token": "tok", "Location": "/"}, "tok"),  # redirect WITH token is a success
+            (302, {"Location": "/login.html"}, None),  # bad credentials
+            (302, {"Location": "/somewhere"}, None),  # redirect without token
+            (500, {"x-elocs-token": "tok"}, None),  # non-200
+            (200, {}, None),  # no token
+        ],
+        ids=["ok", "302-with-token", "302-to-login", "302-no-token", "500", "200-no-token"],
+    )
+    async def test_login_outcomes(self, status, headers, expected):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(status, headers)
+        client._session = session
+        assert await client._login() == expected
+        kwargs = session.post.call_args.kwargs
+        assert kwargs["allow_redirects"] is False
         from custom_components.evon.const import DEFAULT_LOGIN_TIMEOUT
 
-        assert isinstance(DEFAULT_LOGIN_TIMEOUT, (int, float))
-        assert DEFAULT_LOGIN_TIMEOUT > 0
+        assert kwargs["timeout"].total == DEFAULT_LOGIN_TIMEOUT
+
+    @pytest.mark.asyncio
+    async def test_login_client_error_returns_none(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(raises=aiohttp.ClientError("refused"))
+        assert await client._login() is None
+
+    @pytest.mark.asyncio
+    async def test_connect_without_token_returns_false(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(302, {"Location": "/login.html"})
+        assert await client.connect() is False
+        client._session.ws_connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_connect_after_stop_returns_false_without_login(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(200, {"x-elocs-token": "tok"})
+        await client.stop()
+        assert await client.connect() is False
+        client._session.post.assert_not_called()
+
+
+class TestWsConnectTimeout:
+    @pytest.mark.asyncio
+    async def test_hanging_ws_connect_gives_up(self):
+        """NET-17: a half-open TCP connect must not stall the reconnect loop for the
+        session default (300 s); connect() gives up after WS_CONNECT_TIMEOUT."""
+        from custom_components.evon import ws_client as ws_mod
+
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(200, {"x-elocs-token": "tok"})
+
+        async def hang(*_a, **_k):
+            await asyncio.sleep(10)
+
+        session.ws_connect = MagicMock(side_effect=hang)
+        client._session = session
+        with patch.object(ws_mod, "WS_CONNECT_TIMEOUT", 0.05):
+            assert await asyncio.wait_for(client.connect(), 2) is False
+        assert isinstance(session.ws_connect.call_args.kwargs["timeout"], aiohttp.ClientWSTimeout)
+
+    @pytest.mark.asyncio
+    async def test_connect_failure_logs_a_warning_without_traceback(self, caplog):
+        """NET-18: a failed reconnect (every few seconds during an outage) is a WARNING
+        without traceback; the traceback stays at DEBUG."""
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(200, {"x-elocs-token": "tok"})
+        session.ws_connect = AsyncMock(side_effect=aiohttp.ClientConnectionError("refused"))
+        client._session = session
+        with caplog.at_level(logging.INFO, logger="custom_components.evon.ws_client"):
+            assert await client.connect() is False
+        records = [r for r in caplog.records if r.name == "custom_components.evon.ws_client"]
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+        warnings = [r for r in records if r.levelno == logging.WARNING]
+        assert warnings and all(r.exc_info is None for r in warnings)
 
 
 class TestResubscribeCopy:
-    """Tests for subscription list copy in _resubscribe."""
+    @pytest.mark.asyncio
+    async def test_resubscribe_sends_a_snapshot_of_the_subscriptions(self):
+        """A concurrent unsubscribe (which rebinds/prunes _subscriptions) must not
+        change the list already handed to the subscribe request."""
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        seen = []
 
-    def test_resubscribe_passes_copy_of_subscriptions(self):
-        """Test that _resubscribe passes a copy of subscriptions."""
-        import inspect
+        async def do_subscribe(subs):
+            seen.append(subs)
+            return True
 
-        source = inspect.getsource(EvonWsClient._resubscribe)
-        # Should use list() to copy
-        assert "list(self._subscriptions)" in source
+        client._do_subscribe = do_subscribe
+        await client._resubscribe()
+        assert seen[0] == [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        assert seen[0] is not client._subscriptions
+
+
+class TestUnsubscribeConnected:
+    @pytest.mark.asyncio
+    async def test_unsubscribe_sends_register_false(self):
+        client, _sock = _connected_client()
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}, {"Instanceid": "L2", "Properties": []}]
+        client._send_request = AsyncMock(return_value=None)
+        await client.unsubscribe_instances(["L1"])
+        client._send_request.assert_awaited_once_with(
+            "RegisterValuesChanged", [False, [{"Instanceid": "L1", "Properties": []}], False, False]
+        )
+        assert [s["Instanceid"] for s in client._subscriptions] == ["L2"]
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_failure_is_logged_not_raised(self, caplog):
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        client, _sock = _connected_client()
+        client._send_request = AsyncMock(side_effect=EvonWsTimeoutError("t"))
+        with caplog.at_level(logging.ERROR):
+            await client.unsubscribe_instances(["L1"])
+        assert "Failed to unsubscribe" in caplog.text
 
 
 class TestWsClientMetrics:

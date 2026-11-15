@@ -25,6 +25,8 @@ from .const import (
     DEFAULT_LOGIN_TIMEOUT,
     DEFAULT_WS_RECONNECT_DELAY,
     EVON_REMOTE_HOST,
+    WS_CLOSE_TIMEOUT,
+    WS_CONNECT_TIMEOUT,
     WS_DEFAULT_REQUEST_TIMEOUT,
     WS_HEARTBEAT_INTERVAL,
     WS_LOG_MESSAGE_TRUNCATE,
@@ -252,15 +254,19 @@ class EvonWsClient:
                 origin = self._host
 
             session = self._get_valid_session()
-            self._ws = await session.ws_connect(
-                self._ws_host,
-                protocols=[WS_PROTOCOL],
-                headers={
-                    "Origin": origin,
-                    "Cookie": cookie,
-                },
-                heartbeat=WS_HEARTBEAT_INTERVAL,
-            )
+            # Bound the opening handshake: without it a half-open TCP connect falls
+            # back to the session default (300 s) and stalls the reconnect loop.
+            async with asyncio.timeout(WS_CONNECT_TIMEOUT):
+                self._ws = await session.ws_connect(
+                    self._ws_host,
+                    protocols=[WS_PROTOCOL],
+                    headers={
+                        "Origin": origin,
+                        "Cookie": cookie,
+                    },
+                    heartbeat=WS_HEARTBEAT_INTERVAL,
+                    timeout=aiohttp.ClientWSTimeout(ws_close=WS_CLOSE_TIMEOUT),
+                )
 
             _LOGGER.debug(
                 "WebSocket connection established to %s, protocol=%s",
@@ -270,7 +276,10 @@ class EvonWsClient:
             return True
 
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
-            _LOGGER.error("WebSocket connection failed: %s", err, exc_info=True)
+            # Routine during an outage (retried every few seconds): no traceback
+            # at WARNING; it stays available at DEBUG.
+            _LOGGER.warning("WebSocket connection failed: %r", err)
+            _LOGGER.debug("WebSocket connection failure details", exc_info=True)
             return False
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.error("Unexpected error during WebSocket connection: %s", err, exc_info=True)
