@@ -244,11 +244,11 @@ export async function fetchClimateWithState(): Promise<ClimateWithState[]> {
           id: climate.ID,
           name: details.data.Name || climate.Name,
           setTemperature: details.data.SetTemperature ?? 0,
-          actualTemperature: details.data.ActualTemperature ?? 0,
+          actualTemperature: details.data.ActualTemperature ?? null,
         };
       } catch (error: unknown) {
         const errorMsg = error instanceof Error ? error.message : String(error);
-        return { id: climate.ID, name: climate.Name, setTemperature: 0, actualTemperature: 0, error: errorMsg };
+        return { id: climate.ID, name: climate.Name, setTemperature: 0, actualTemperature: null, error: errorMsg };
       }
     })
   );

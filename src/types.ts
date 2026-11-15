@@ -72,7 +72,8 @@ export interface ClimateWithState {
   id: string;
   name: string;
   setTemperature: number;
-  actualTemperature: number;
+  /** null when the controller reports no ActualTemperature */
+  actualTemperature: number | null;
   error?: string;
 }
 

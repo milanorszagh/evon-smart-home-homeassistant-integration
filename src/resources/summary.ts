@@ -3,74 +3,40 @@
  */
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { apiRequest } from "../api-client.js";
-import { DEVICE_CLASSES, RESOURCE_URIS } from "../constants.js";
+import { RESOURCE_URIS } from "../constants.js";
 import {
-  getInstances,
-  filterByClass,
-  filterLightDevices,
-  filterClimateDevices,
-  filterHomeStates,
+  fetchLightsWithState,
+  fetchBlindsWithState,
+  fetchClimateWithState,
+  fetchHomeStatesWithInfo,
+  fetchRadiatorsWithState,
 } from "../helpers.js";
-import type { LightState, BlindState, ClimateState, HomeStateState, BathroomRadiatorState } from "../types.js";
 
 export function registerSummaryResources(server: McpServer): void {
   server.resource(
     RESOURCE_URIS.SUMMARY,
     "Summary of all Evon devices and their current state",
     async () => {
-      const instances = await getInstances();
-      const lights = filterLightDevices(instances);
-      const blinds = filterByClass(instances, DEVICE_CLASSES.BLIND);
-      const climates = filterClimateDevices(instances);
-      const homeStates = filterHomeStates(instances);
-      const radiators = filterByClass(instances, DEVICE_CLASSES.BATHROOM_RADIATOR);
-
-      // Fetch all device details in parallel for performance
-      const [lightDetails, blindDetails, climateDetails, homeStateDetails, radiatorDetails] = await Promise.all([
-        Promise.all(lights.map((l) => apiRequest<LightState>(`/instances/${l.ID}`).catch(() => null))),
-        Promise.all(blinds.map((b) => apiRequest<BlindState>(`/instances/${b.ID}`).catch(() => null))),
-        Promise.all(climates.map((c) => apiRequest<ClimateState>(`/instances/${c.ID}`).catch(() => null))),
-        Promise.all(homeStates.map((s) => apiRequest<HomeStateState>(`/instances/${s.ID}`).catch(() => null))),
-        Promise.all(radiators.map((r) => apiRequest<BathroomRadiatorState>(`/instances/${r.ID}`).catch(() => null))),
+      // Same helpers as the per-type resources (sanitised IDs, one instance list).
+      // A device whose read failed carries `error` and counts as unknown.
+      const [lights, blinds, climates, homeStates, radiators] = await Promise.all([
+        fetchLightsWithState(),
+        fetchBlindsWithState(),
+        fetchClimateWithState(),
+        fetchHomeStatesWithInfo(),
+        fetchRadiatorsWithState(),
       ]);
 
-      // Count on lights
-      let lightsOn = 0;
-      for (const details of lightDetails) {
-        if (details?.data.IsOn) lightsOn++;
-      }
-
-      // Count open blinds
-      let blindsOpen = 0;
-      for (const details of blindDetails) {
-        if (details && (details.data.Position ?? 0) < 50) blindsOpen++;
-      }
-
-      // Get average temperature
-      let totalTemp = 0;
-      let tempCount = 0;
-      for (const details of climateDetails) {
-        if (details && details.data.ActualTemperature != null) {
-          totalTemp += details.data.ActualTemperature;
-          tempCount++;
-        }
-      }
-
-      // Get current home state
-      let currentHomeState = "unknown";
-      for (let i = 0; i < homeStateDetails.length; i++) {
-        if (homeStateDetails[i]?.data.Active) {
-          currentHomeState = homeStates[i].Name;
-          break;
-        }
-      }
-
-      // Count bathroom radiators on
-      let radiatorsOn = 0;
-      for (const details of radiatorDetails) {
-        if (details?.data.Output) radiatorsOn++;
-      }
+      const lightsOn = lights.filter((l) => !l.error && l.isOn).length;
+      // Evon position: 0 = fully open, 100 = fully closed
+      const blindsOpen = blinds.filter((b) => !b.error && b.position < 50).length;
+      const temperatures = climates
+        .filter((c) => !c.error && c.actualTemperature != null)
+        .map((c) => c.actualTemperature as number);
+      const totalTemp = temperatures.reduce((sum, t) => sum + t, 0);
+      const tempCount = temperatures.length;
+      const currentHomeState = homeStates.find((s) => !s.error && s.active)?.name ?? "unknown";
+      const radiatorsOn = radiators.filter((r) => !r.error && r.isOn).length;
 
       const summary = {
         homeState: currentHomeState,

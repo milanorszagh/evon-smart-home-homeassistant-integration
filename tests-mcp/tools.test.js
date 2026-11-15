@@ -35,7 +35,7 @@ const DETAILS = {
   "SC1_M01.Light2": { Name: "Hall relay", IsOn: false, ScaledBrightness: 0 },
   "SC1_M09.Blind1": { Name: "Living blind", Position: 20, Angle: 40, IsMoving: false },
   "SC1_M09.Blind2": { Name: "Bedroom blind", Position: 80, Angle: 0, IsMoving: false },
-  ClimateControlUniversal1: { Name: "Living", SetTemperature: 22, ActualTemperature: 21.3 },
+  ClimateControlUniversal1: { Name: "Living", SetTemperature: 22, ActualTemperature: 21 },
   Clima2: { Name: "Bath", SetTemperature: 24, ActualTemperature: 22.6 },
   HomeStateAtHome: { Name: "At home", Active: false },
   HomeStateNight: { Name: "Night", Active: true },
@@ -47,10 +47,13 @@ const api = {
   // (id, method, body) => Response | undefined; undefined = 200 OK
   onMethod: null,
   details: structuredClone(DETAILS),
+  // instance IDs whose detail GET answers 500
+  failDetails: new Set(),
   reset() {
     this.requests = [];
     this.onMethod = null;
     this.details = structuredClone(DETAILS);
+    this.failDetails = new Set();
   },
   /** POSTed method calls as "Instance/Method" with their bodies. */
   calls() {
@@ -78,6 +81,7 @@ global.fetch = async (url, options = {}) => {
   if (rest === "/apps") return json([{ fullName: "App.One", autoStart: true }]);
   const m = /^\/instances\/([^/]+)(?:\/([^/]+))?$/.exec(rest);
   if (m && method === "GET" && !m[2]) {
+    if (api.failDetails.has(m[1])) return new Response("", { status: 500 });
     return m[1] in api.details ? json(api.details[m[1]]) : new Response("", { status: 404 });
   }
   if (m && method === "GET" && m[2]) {
@@ -154,6 +158,35 @@ test("bathroom_radiator_control off toggles only when the radiator is on", async
 test("bathroom_radiator_control toggle sends Switch", async () => {
   await callTool("bathroom_radiator_control", { radiator_id: "BathroomRadiator1", action: "toggle" });
   assert.deepEqual(api.calls(), [{ path: "/api/instances/BathroomRadiator1/Switch", body: [] }]);
+});
+
+// ---------------------------------------------------------------------------
+// evon://summary
+// ---------------------------------------------------------------------------
+
+test("evon://summary counts lights on, open blinds, average temperature, home state, radiators", async () => {
+  const summary = await readResource("evon://summary");
+  assert.deepEqual(summary, {
+    homeState: "Night",
+    lights: { total: 2, on: 1 },
+    blinds: { total: 2, open: 1 },
+    climate: { total: 2, averageTemperature: 21.8 },
+    bathroomRadiators: { total: 1, on: 0 },
+  });
+  // Details are read through the shared helpers, one GET per device.
+  const detailGets = api.requests.filter((r) => r.method === "GET" && r.path.startsWith("/api/instances/"));
+  assert.equal(detailGets.length, 2 + 2 + 2 + 2 + 1);
+});
+
+test("evon://summary treats failed reads and missing temperatures as unknown", async () => {
+  api.failDetails.add("SC1_M09.Blind2"); // closed blind whose read fails
+  api.failDetails.add("SC1_M01.Light1"); // the only light that is on
+  api.failDetails.add("SC1_M09.Blind1");
+  delete api.details.Clima2.ActualTemperature;
+  const summary = await readResource("evon://summary");
+  assert.deepEqual(summary.lights, { total: 2, on: 0 });
+  assert.deepEqual(summary.blinds, { total: 2, open: 0 }, "a failed read is not an open blind");
+  assert.equal(summary.climate.averageTemperature, 21, "a missing temperature is not 0 °C");
 });
 
 // ---------------------------------------------------------------------------
