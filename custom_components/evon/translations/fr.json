@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconnecter WebSocket",
-      "description": "Reconnecter la connexion WebSocket au système Evon. Utilisez ceci si les mises à jour en temps réel ne fonctionnent plus."
+      "description": "Rétablir la connexion WebSocket avec le système Evon. Utilisez ceci si les mises à jour en temps réel ne fonctionnent plus."
     },
     "set_home_state": {
       "name": "Définir l'état de la maison",
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entité caméra",
-          "description": "L'entité caméra à arrêter d'enregistrer."
+          "description": "L'entité caméra dont l'enregistrement doit être arrêté."
         }
       }
     }
@@ -88,7 +88,7 @@
   "issues": {
     "connection_failed": {
       "title": "Échec de connexion à Evon Smart Home",
-      "description": "L'intégration a échoué à se connecter à votre système Evon Smart Home {failures} fois d'affilée.\n\nDernière erreur : {error}\n\nVeuillez vérifier :\n- Votre système Evon est allumé et connecté au réseau\n- L'URL de l'hôte dans la configuration de l'intégration est correcte\n- Votre réseau autorise les connexions au système Evon\n\nL'intégration se rétablira automatiquement lorsque la connexion sera rétablie."
+      "description": "L'intégration n'a pas pu se connecter à votre système Evon Smart Home {failures} fois d'affilée.\n\nDernière erreur : {error}\n\nVeuillez vérifier :\n- Votre système Evon est allumé et connecté au réseau\n- L'URL de l'hôte dans la configuration de l'intégration est correcte\n- Votre réseau autorise les connexions au système Evon\n\nL'intégration reprendra automatiquement dès que la connexion sera rétablie."
     },
     "stale_entities_cleaned": {
       "title": "Entités obsolètes supprimées",
@@ -96,7 +96,7 @@
         "step": {
           "confirm": {
             "title": "Les entités obsolètes ont été supprimées",
-            "description": "L'intégration Evon a supprimé {count} entités qui n'existent plus dans votre système Evon.\n\nEntités supprimées : {entities}\n\nCela peut se produire lorsque des appareils sont supprimés ou renommés dans votre configuration Evon. Aucune action n'est requise - ceci est juste un avis informatif."
+            "description": "L'intégration Evon a supprimé {count} entités qui n'existent plus dans votre système Evon.\n\nEntités supprimées : {entities}\n\nCela peut se produire lorsque des appareils sont supprimés ou renommés dans votre configuration Evon. Aucune action n'est requise : il s'agit d'une simple information."
           }
         }
       }
@@ -107,14 +107,14 @@
         "step": {
           "confirm": {
             "title": "Sorties relais migrées vers des entités light",
-            "description": "Les sorties relais Evon (modules L1144/L1244) ont été migrées des entités switch vers des entités light.\n\n{count} entités switch ont été supprimées et remplacées par des entités light : {entities}\n\nVeuillez mettre à jour toutes les automatisations, tableaux de bord ou scripts qui référencent les anciens IDs d'entités switch pour utiliser les nouveaux IDs d'entités light."
+            "description": "Les sorties relais Evon (modules L1144/L1244) ont été migrées des entités switch vers des entités light.\n\n{count} entités switch ont été supprimées et remplacées par des entités light : {entities}\n\nVeuillez mettre à jour toutes les automatisations, tableaux de bord ou scripts qui référencent les anciens ID d'entités switch pour utiliser les nouveaux ID d'entités light."
           }
         }
       }
     },
     "websocket_disconnected": {
       "title": "WebSocket Evon déconnecté",
-      "description": "La connexion WebSocket à votre système Evon a été perdue. Les mises à jour en temps réel sont temporairement indisponibles et l'intégration utilise le sondage HTTP comme solution de secours.\n\nLa connexion se rétablira automatiquement lorsqu'elle sera disponible. Si le problème persiste, essayez d'appeler le service `evon.reconnect_websocket`."
+      "description": "La connexion WebSocket à votre système Evon a été perdue. Les mises à jour en temps réel sont temporairement indisponibles et l'intégration utilise l'interrogation HTTP comme solution de secours.\n\nLa connexion se rétablira automatiquement lorsqu'elle sera disponible. Si le problème persiste, essayez d'appeler le service `evon.reconnect_websocket`."
     }
   },
   "entity": {
@@ -261,8 +261,8 @@
       "season_mode": {
         "name": "Mode saisonnier",
         "state": {
-          "heating": "Chauffage (Hiver)",
-          "cooling": "Refroidissement (Été)"
+          "heating": "Chauffage (hiver)",
+          "cooling": "Refroidissement (été)"
         }
       },
       "home_state": {
@@ -299,8 +299,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Chauffage (Hiver)",
-        "cooling": "Refroidissement (Été)"
+        "heating": "Chauffage (hiver)",
+        "cooling": "Refroidissement (été)"
       }
     }
   },
