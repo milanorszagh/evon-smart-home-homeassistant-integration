@@ -193,9 +193,7 @@ class EvonHomeStateSelect(EvonEntity, SelectEntity):
             try:
                 await self._api.activate_home_state(self._option_to_id[option])
             except EvonApiError:
-                self._optimistic_option = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
+                self._rollback_optimistic_state()
                 raise
             self._schedule_post_command_recheck(recheck_snapshot)
         else:
@@ -314,9 +312,7 @@ class EvonSeasonModeSelect(EvonEntity, SelectEntity):
             try:
                 await self._api.set_season_mode(is_cooling)
             except EvonApiError:
-                self._optimistic_option = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
+                self._rollback_optimistic_state()
                 raise
             self._schedule_post_command_recheck(recheck_snapshot)
         else:

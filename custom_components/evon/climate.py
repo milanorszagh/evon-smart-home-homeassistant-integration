@@ -260,9 +260,7 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 # not per-room HVAC mode. Setting to non-OFF restores comfort preset.
                 await self._api.set_climate_comfort_mode(self._instance_id)
         except EvonApiError:
-            self._optimistic_hvac_mode = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires
@@ -287,9 +285,7 @@ class EvonClimate(EvonEntity, ClimateEntity):
             try:
                 await self._api.set_climate_temperature(self._instance_id, temperature)
             except EvonApiError:
-                self._optimistic_target_temp = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
+                self._rollback_optimistic_state()
                 raise
             # WS normally pushes the state change within ~0.8s.
             # Schedule a fallback recheck — if WS doesn't push, the recheck fires
@@ -324,9 +320,7 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 self.async_write_ha_state()
                 return
         except EvonApiError:
-            self._optimistic_preset = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires

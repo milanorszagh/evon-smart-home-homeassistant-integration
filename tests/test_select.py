@@ -266,3 +266,33 @@ class TestSelectPostCommandRecheck:
         # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+
+    @pytest.mark.asyncio
+    async def test_home_state_failed_command_shows_device_state(self, home_state_entity):
+        """A failed Activate drops the optimistic option (CTRL-2)."""
+        from custom_components.evon.api import EvonApiError
+
+        entity = home_state_entity
+        entity._api.activate_home_state = AsyncMock(side_effect=EvonApiError("boom"))
+
+        with pytest.raises(EvonApiError):
+            await entity.async_select_option("night")
+
+        assert entity._optimistic_option is None
+        assert entity._optimistic_state_set_at is None
+        assert entity.current_option == "at_home"
+
+    @pytest.mark.asyncio
+    async def test_season_mode_failed_command_shows_device_state(self, season_mode_entity):
+        """A failed IsCool write drops the optimistic option (CTRL-2)."""
+        from custom_components.evon.api import EvonApiError
+
+        entity = season_mode_entity
+        entity._api.set_season_mode = AsyncMock(side_effect=EvonApiError("boom"))
+
+        with pytest.raises(EvonApiError):
+            await entity.async_select_option("cooling")
+
+        assert entity._optimistic_option is None
+        assert entity._optimistic_state_set_at is None
+        assert entity.current_option == "heating"

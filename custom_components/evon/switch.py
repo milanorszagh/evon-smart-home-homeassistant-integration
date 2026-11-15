@@ -145,9 +145,7 @@ class EvonSwitch(EvonEntity, SwitchEntity):
         try:
             await self._api.turn_on_switch(self._instance_id)
         except EvonApiError:
-            self._optimistic_is_on = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot)
 
@@ -164,9 +162,7 @@ class EvonSwitch(EvonEntity, SwitchEntity):
         try:
             await self._api.turn_off_switch(self._instance_id)
         except EvonApiError:
-            self._optimistic_is_on = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot)
 
@@ -301,10 +297,7 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
         try:
             await self._api.turn_on_bathroom_radiator(self._instance_id)
         except EvonApiError:
-            self._optimistic_is_on = None
-            self._optimistic_time_remaining_mins = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot)
 
@@ -358,10 +351,7 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
         try:
             await self._api.turn_off_bathroom_radiator(self._instance_id)
         except EvonApiError:
-            self._optimistic_is_on = None
-            self._optimistic_time_remaining_mins = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot)
 

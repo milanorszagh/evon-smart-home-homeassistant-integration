@@ -268,11 +268,7 @@ class EvonLight(EvonEntity, LightEntity):
                 await self._api.turn_on_light(self._instance_id)
         except EvonApiError:
             # Reset optimistic state so UI shows actual device state
-            self._optimistic_is_on = None
-            self._optimistic_brightness = None
-            self._optimistic_color_temp_kelvin = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
@@ -311,9 +307,7 @@ class EvonLight(EvonEntity, LightEntity):
         try:
             await self._api.turn_off_light(self._instance_id)
         except EvonApiError:
-            self._optimistic_is_on = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
+            self._rollback_optimistic_state()
             raise
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 

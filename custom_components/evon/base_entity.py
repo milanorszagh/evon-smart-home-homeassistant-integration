@@ -152,6 +152,17 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
     def _reset_optimistic_state(self) -> None:
         """Reset entity-specific optimistic state fields. Override in subclasses."""
 
+    def _rollback_optimistic_state(self) -> None:
+        """Drop ALL optimistic state after a failed command and write device state.
+
+        Clearing only the failed command's own field would orphan fields left by an
+        earlier, still-unconfirmed command: with the timestamp gone, the 30 s
+        backstop (which needs a timestamp) could never clear them.
+        """
+        self._reset_optimistic_state()
+        self._optimistic_state_set_at = None
+        self.async_write_ha_state()
+
     def _set_optimistic_timestamp(self) -> None:
         """Record when optimistic state was set."""
         self._optimistic_state_set_at = time.monotonic()

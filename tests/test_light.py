@@ -778,3 +778,91 @@ class TestLightPostCommandRecheck:
         # backstop can eventually fire.
         assert light._optimistic_color_temp_kelvin == 3000
         assert light._optimistic_state_set_at == ts
+
+
+# =============================================================================
+# Unit-style helpers (real EvonLight, MagicMock coordinator)
+# =============================================================================
+
+
+def _make_light(data, *, options=None, ws_connected=True):
+    """Create an EvonLight backed by a MagicMock coordinator returning ``data``."""
+    from unittest.mock import MagicMock
+
+    from custom_components.evon.light import EvonLight
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    coordinator.get_entity_data = MagicMock(return_value=dict(data) if data is not None else None)
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    entry.options = options or {}
+    api = MagicMock()
+    api.turn_on_light = AsyncMock()
+    api.turn_off_light = AsyncMock()
+    api.set_light_brightness = AsyncMock()
+    api.set_light_color_temp = AsyncMock()
+    light = EvonLight(coordinator, "light_1", "Test", "", entry, api)
+    light.hass = MagicMock()
+    light.async_write_ha_state = MagicMock()
+    return light
+
+
+class TestLightErrorRollback:
+    """A failed command must leave no optimistic field behind (CTRL-2)."""
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_drops_earlier_unconfirmed_brightness(self):
+        """turn_on(brightness) is still unconfirmed when a turn_off fails: the entity
+        must show the device's brightness, not the stale optimistic value with no
+        timestamp (which the 30 s backstop could never clear)."""
+        from custom_components.evon.api import EvonApiError
+
+        light = _make_light({"is_on": True, "brightness": 75})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await light.async_turn_on(brightness=26)
+        light._api.turn_off_light.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await light.async_turn_off()
+
+        assert light._optimistic_is_on is None
+        assert light._optimistic_brightness is None
+        assert light._optimistic_state_set_at is None
+        assert light.is_on is True
+        assert light.brightness == 191  # device-reported 75 %
+        light._handle_coordinator_update()
+        assert light.brightness == 191
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_shows_device_state(self):
+        """turn_off fails on a light the device reports as on: state reverts to on
+        (TQ-CTRL-2 — the optimistic value differs from the device value)."""
+        from custom_components.evon.api import EvonApiError
+
+        light = _make_light({"is_on": True, "brightness": 75})
+        light._api.turn_off_light.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await light.async_turn_off()
+
+        assert light.is_on is True
+        assert light._optimistic_is_on is None
+        light.async_write_ha_state.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_on_shows_device_state(self):
+        """turn_on fails on a light the device reports as off: state reverts to off."""
+        from custom_components.evon.api import EvonApiError
+
+        light = _make_light({"is_on": False, "brightness": 0})
+        light._api.turn_on_light.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await light.async_turn_on()
+
+        assert light.is_on is False
+        assert light._optimistic_is_on is None
+        assert light._optimistic_state_set_at is None

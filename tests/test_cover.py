@@ -786,3 +786,109 @@ class TestCoverReportedTargetRecheck:
         mock_schedule = await self._call(hass, "set_cover_position", {"position": 50})
 
         mock_schedule.assert_called_once()
+
+
+# =============================================================================
+# Unit-style helpers (real EvonCover, MagicMock coordinator)
+# =============================================================================
+
+_BLIND_DATA = {"id": "blind_1", "position": 50, "angle": 45, "is_moving": False, "is_group": False}
+
+
+def _make_unit_cover(data=None, *, ws_connected=True):
+    """Create an EvonCover backed by a MagicMock coordinator (data is copied)."""
+    from custom_components.evon.cover import EvonCover
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    coordinator.get_entity_data = MagicMock(return_value=dict(_BLIND_DATA if data is None else data))
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    api = MagicMock()
+    for name in ("open_blind", "close_blind", "stop_blind", "set_blind_position", "set_blind_tilt"):
+        setattr(api, name, AsyncMock())
+    positions: dict[str, int] = {}
+    angles: dict[str, int] = {}
+    api.update_blind_position = lambda iid, pos: positions.update({iid: pos})
+    api.update_blind_angle = lambda iid, ang: angles.update({iid: ang})
+    api.get_blind_position = positions.get
+    api.get_blind_angle = angles.get
+    cover = EvonCover(coordinator, "blind_1", "Test Blind", "", entry, api)
+    cover.hass = MagicMock()
+    cover.entity_id = "cover.test_blind"
+    cover.async_write_ha_state = MagicMock()
+    return cover
+
+
+def _assert_no_optimistic(cover):
+    assert cover._optimistic_position is None
+    assert cover._optimistic_tilt is None
+    assert cover._optimistic_is_moving is None
+    assert cover._optimistic_direction is None
+    assert cover._optimistic_state_set_at is None
+
+
+class TestCoverErrorRollback:
+    """A failed command must leave no optimistic field behind (CTRL-2)."""
+
+    @pytest.mark.asyncio
+    async def test_failed_tilt_drops_earlier_unconfirmed_position(self):
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await cover.async_set_cover_position(position=100)
+        cover._api.set_blind_tilt.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await cover.async_set_cover_tilt_position(tilt_position=20)
+
+        _assert_no_optimistic(cover)
+        assert cover.current_cover_position == 50
+        assert cover.current_cover_tilt_position == 55
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "api_method", "kwargs"),
+        [
+            ("async_open_cover", "open_blind", {}),
+            ("async_close_cover", "close_blind", {}),
+            ("async_stop_cover", "stop_blind", {}),
+            ("async_open_cover_tilt", "set_blind_tilt", {}),
+            ("async_close_cover_tilt", "set_blind_tilt", {}),
+            ("async_set_cover_tilt_position", "set_blind_tilt", {"tilt_position": 30}),
+        ],
+    )
+    async def test_failed_command_shows_device_state(self, method, api_method, kwargs):
+        """Every command's error branch reverts to the device-reported state."""
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover()
+        getattr(cover._api, api_method).side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await getattr(cover, method)(**kwargs)
+
+        _assert_no_optimistic(cover)
+        assert cover.current_cover_position == 50
+        assert cover.current_cover_tilt_position == 55
+        assert cover.is_opening is False
+        assert cover.is_closing is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "api_method"), [("async_open_cover", "open_blind"), ("async_close_cover", "close_blind")]
+    )
+    async def test_failed_toggle_stop_shows_device_state(self, method, api_method):
+        """open/close on a moving blind (toggle-stop) that fails leaves nothing behind."""
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover({**_BLIND_DATA, "is_moving": True})
+        getattr(cover._api, api_method).side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await getattr(cover, method)()
+
+        _assert_no_optimistic(cover)

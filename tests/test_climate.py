@@ -659,3 +659,89 @@ class TestClimateReportedTargetRecheck:
         mock_schedule = await self._call(hass, "set_temperature", {"temperature": 22.0})
 
         mock_schedule.assert_called_once()
+
+
+# =============================================================================
+# Unit-style helpers (real EvonClimate, MagicMock coordinator)
+# =============================================================================
+
+_CLIMATE_DATA = {
+    "id": "climate_1",
+    "current_temperature": 21.5,
+    "target_temperature": 22.0,
+    "min_temp": 15.0,
+    "max_temp": 25.0,
+    "is_on": True,
+    "is_cooling": False,
+    "mode_saved": 4,
+    "cooling_enabled": False,
+}
+
+
+def _make_climate(data=None, *, ws_connected=True):
+    """Create an EvonClimate backed by a MagicMock coordinator (data is copied)."""
+    from custom_components.evon.climate import EvonClimate
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    coordinator.async_request_refresh = AsyncMock()
+    payload = dict(_CLIMATE_DATA if data is None else data)
+    coordinator.get_entity_data = MagicMock(return_value=payload)
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    api = MagicMock()
+    api.set_climate_comfort_mode = AsyncMock()
+    api.set_climate_energy_saving_mode = AsyncMock()
+    api.set_climate_freeze_protection_mode = AsyncMock()
+    api.set_climate_temperature = AsyncMock()
+    climate = EvonClimate(coordinator, "climate_1", "Test", "", entry, api)
+    climate.hass = MagicMock()
+    climate.entity_id = "climate.test"
+    climate.async_write_ha_state = MagicMock()
+    return climate
+
+
+def _report(entity, **changes):
+    """Make the coordinator report the entity's current data with ``changes`` applied."""
+    current = dict(entity.coordinator.get_entity_data.return_value)
+    current.update(changes)
+    entity.coordinator.get_entity_data.return_value = current
+
+
+class TestClimateErrorRollback:
+    """A failed command must leave no optimistic field behind (CTRL-2)."""
+
+    @pytest.mark.asyncio
+    async def test_failed_temperature_drops_earlier_unconfirmed_preset(self):
+        from custom_components.evon.api import EvonApiError
+
+        climate = _make_climate()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_preset_mode("eco")
+        climate._api.set_climate_temperature.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await climate.async_set_temperature(temperature=23.0)
+
+        assert climate._optimistic_preset is None
+        assert climate._optimistic_target_temp is None
+        assert climate._optimistic_state_set_at is None
+        assert climate.preset_mode == "comfort"  # device reports ModeSaved 4
+        assert climate.target_temperature == 22.0
+
+    @pytest.mark.asyncio
+    async def test_failed_hvac_mode_shows_device_state(self):
+        from homeassistant.components.climate import HVACMode
+
+        from custom_components.evon.api import EvonApiError
+
+        climate = _make_climate()
+        climate._api.set_climate_freeze_protection_mode.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await climate.async_set_hvac_mode(HVACMode.OFF)
+
+        assert climate.hvac_mode == HVACMode.HEAT
+        assert climate._optimistic_state_set_at is None
