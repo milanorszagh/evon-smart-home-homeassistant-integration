@@ -199,3 +199,154 @@ class TestWsSensorUniqueIdMigration:
         assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"{entry_id}_websocket_latency") is None
         assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"evon_websocket_status_{entry_id}") is not None
         assert ent_reg.async_get_entity_id("sensor", DOMAIN, f"evon_websocket_latency_{entry_id}") is not None
+
+
+@requires_ha_test_framework
+class TestStaleCleanupRepairs:
+    """Relay migration and the repair issues created by the cleanup (TQ-SETUP-13, gap 9)."""
+
+    @pytest.fixture
+    async def loaded(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return mock_config_entry_v2
+
+    @pytest.mark.asyncio
+    async def test_relay_switch_migrated_to_light_with_repair_issue(self, hass, loaded):
+        from homeassistant.helpers import entity_registry as er, issue_registry as ir
+
+        from custom_components.evon import _async_cleanup_stale_entities
+
+        ent_reg = er.async_get(hass)
+        # v1.19 relay output on the switch platform; light_2 is now a light
+        old = ent_reg.async_get_or_create("switch", "evon", "evon_switch_light_2", config_entry=loaded)
+
+        coordinator = hass.data["evon"][loaded.entry_id]["coordinator"]
+        await _async_cleanup_stale_entities(hass, loaded, coordinator)
+
+        assert ent_reg.async_get(old.entity_id) is None
+        issue = ir.async_get(hass).async_get_issue("evon", f"relay_migrated_to_light_{loaded.entry_id}")
+        assert issue is not None
+        assert issue.translation_placeholders["count"] == "1"
+        assert old.entity_id in issue.translation_placeholders["entities"]
+        # A migration is not a stale removal
+        assert ir.async_get(hass).async_get_issue("evon", f"stale_entities_cleaned_{loaded.entry_id}") is None
+
+    @pytest.mark.asyncio
+    async def test_stale_removal_creates_issue_with_count(self, hass, loaded):
+        from homeassistant.helpers import entity_registry as er, issue_registry as ir
+
+        from custom_components.evon import _async_cleanup_stale_entities
+
+        ent_reg = er.async_get(hass)
+        for i in range(2):
+            ent_reg.async_get_or_create("light", "evon", f"evon_light_Gone.Light{i}", config_entry=loaded)
+
+        coordinator = hass.data["evon"][loaded.entry_id]["coordinator"]
+        await _async_cleanup_stale_entities(hass, loaded, coordinator)
+
+        issue = ir.async_get(hass).async_get_issue("evon", f"stale_entities_cleaned_{loaded.entry_id}")
+        assert issue is not None
+        assert issue.is_fixable
+        assert issue.translation_placeholders["count"] == "2"
+
+    @pytest.mark.asyncio
+    async def test_setup_after_partial_poll_failure_keeps_missing_entities(
+        self, hass, mock_config_entry_v2, mock_evon_api_class
+    ):
+        """An instance missing because its detail GET failed must not be deleted as stale."""
+        from unittest.mock import PropertyMock, patch
+
+        from homeassistant.helpers import entity_registry as er
+
+        from custom_components.evon.coordinator import EvonDataUpdateCoordinator
+
+        mock_config_entry_v2.add_to_hass(hass)
+        ent_reg = er.async_get(hass)
+        kept = ent_reg.async_get_or_create(
+            "light", "evon", "evon_light_Missing.Light", config_entry=mock_config_entry_v2
+        )
+
+        with patch.object(
+            EvonDataUpdateCoordinator, "last_poll_had_partial_failures", new_callable=PropertyMock, return_value=True
+        ):
+            await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+            await hass.async_block_till_done()
+
+        assert ent_reg.async_get(kept.entity_id) is not None
+
+
+@requires_ha_test_framework
+class TestRemoveConfigEntryDevice:
+    """SETUP-10: users may delete orphaned devices, never live ones."""
+
+    @pytest.fixture
+    async def loaded(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return mock_config_entry_v2
+
+    @pytest.mark.asyncio
+    async def test_orphaned_device_can_be_removed(self, hass, loaded):
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.evon import async_remove_config_entry_device
+
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=loaded.entry_id, identifiers={("evon", "Gone.Light1")}, name="Gone"
+        )
+
+        assert await async_remove_config_entry_device(hass, loaded, device) is True
+
+    @pytest.mark.asyncio
+    async def test_device_of_reported_instance_cannot_be_removed(self, hass, loaded):
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.evon import async_remove_config_entry_device
+
+        device = dr.async_get(hass).async_get_device_by_identifier(("evon", "light_1"), loaded.entry_id)
+        assert device is not None
+
+        assert await async_remove_config_entry_device(hass, loaded, device) is False
+
+    @pytest.mark.asyncio
+    async def test_hub_cannot_be_removed(self, hass, loaded):
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.evon import async_remove_config_entry_device
+
+        hub = dr.async_get(hass).async_get_device_by_identifier(("evon", loaded.entry_id), loaded.entry_id)
+        assert hub is not None
+
+        assert await async_remove_config_entry_device(hass, loaded, hub) is False
+
+    @pytest.mark.asyncio
+    async def test_device_with_live_entity_cannot_be_removed(self, hass, loaded):
+        """Entry-scoped devices (home state select, season mode) have no instance ID but live entities."""
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.evon import async_remove_config_entry_device
+
+        device = dr.async_get(hass).async_get_device_by_identifier(
+            ("evon", f"{loaded.entry_id}_home_state"), loaded.entry_id
+        )
+        assert device is not None
+
+        assert await async_remove_config_entry_device(hass, loaded, device) is False
+
+    @pytest.mark.asyncio
+    async def test_refused_while_entry_not_loaded(self, hass, loaded):
+        """Without coordinator data nothing can be judged orphaned."""
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.evon import async_remove_config_entry_device
+
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=loaded.entry_id, identifiers={("evon", "Gone.Light1")}, name="Gone"
+        )
+        await hass.config_entries.async_unload(loaded.entry_id)
+        await hass.async_block_till_done()
+
+        assert await async_remove_config_entry_device(hass, loaded, device) is False

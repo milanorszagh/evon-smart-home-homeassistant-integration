@@ -1031,6 +1031,42 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             _LOGGER.debug("Unregistered all Evon services (last entry removed)")
 
 
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a device from the UI only when Evon no longer provides it (SETUP-10).
+
+    Stale cleanup removes entities but leaves their device behind. A device may be
+    deleted when the entry is loaded (so the controller's current data is known),
+    it is not the hub, none of its identifiers is an instance the coordinator
+    reports, and none of its entities is currently provided (live state).
+    """
+    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    coordinator: EvonDataUpdateCoordinator | None = (
+        entry_data.get("coordinator") if isinstance(entry_data, dict) else None
+    )
+    if coordinator is None or not coordinator.data:
+        return False
+
+    identifiers = {value for domain, value in device_entry.identifiers if domain == DOMAIN}
+    if entry.entry_id in identifiers:
+        return False
+
+    current_ids: set[str] = set()
+    for value in coordinator.data.values():
+        if isinstance(value, list):
+            current_ids.update(item["id"] for item in value if isinstance(item, dict) and item.get("id"))
+    if identifiers & current_ids:
+        return False
+
+    entity_registry = er.async_get(hass)
+    for entity_entry in er.async_entries_for_device(entity_registry, device_entry.id, include_disabled_entities=True):
+        state = hass.states.get(entity_entry.entity_id)
+        if state is not None and not state.attributes.get("restored"):
+            return False
+    return True
+
+
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of a config entry.
 
