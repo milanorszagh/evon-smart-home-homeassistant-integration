@@ -259,9 +259,11 @@ class EvonCover(EvonEntity, CoverEntity):
             # (position/tilt optimistic flags are gone — nothing to "protect").
             # Same as async_stop_cover (Fix #3): this toggle-stop is functionally
             # a stop, so leaving a stale timestamp would keep quiesce suppressing
-            # updates for state that no longer exists, and a wall-switch-initiated
-            # move stopped this way would set is_moving=False with no timestamp at
-            # all — the 30s backstop could never clear it.
+            # updates for state that no longer exists. The remaining optimistic
+            # is_moving=False (no direction) has no timestamp, so the 30 s backstop
+            # does not cover it; it is inert for the UI (is_opening/is_closing need
+            # a direction) and is cleared by the next update reporting the blind
+            # stopped.
             self._optimistic_state_set_at = None
             self.async_write_ha_state()
 
@@ -328,9 +330,11 @@ class EvonCover(EvonEntity, CoverEntity):
             # (position/tilt optimistic flags are gone — nothing to "protect").
             # Same as async_stop_cover (Fix #3): this toggle-stop is functionally
             # a stop, so leaving a stale timestamp would keep quiesce suppressing
-            # updates for state that no longer exists, and a wall-switch-initiated
-            # move stopped this way would set is_moving=False with no timestamp at
-            # all — the 30s backstop could never clear it.
+            # updates for state that no longer exists. The remaining optimistic
+            # is_moving=False (no direction) has no timestamp, so the 30 s backstop
+            # does not cover it; it is inert for the UI (is_opening/is_closing need
+            # a direction) and is cleared by the next update reporting the blind
+            # stopped.
             self._optimistic_state_set_at = None
             self.async_write_ha_state()
 
