@@ -1,7 +1,7 @@
 {
   "device_automation": {
     "trigger_type": {
-      "doorbell": "Pritisnjeno zvonec",
+      "doorbell": "Pritisnjen zvonec",
       "button_single_press": "Enojni pritisk tipke",
       "button_double_press": "Dvojni pritisk tipke",
       "button_long_press": "Dolgi pritisk tipke"
@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Ponovno poveži WebSocket",
-      "description": "Ponovno poveži WebSocket povezavo s sistemom Evon. Uporabite to, če posodobitve v realnem času prenehajo delovati."
+      "description": "Ponovno vzpostavi povezavo WebSocket s sistemom Evon. Uporabite to, če posodobitve v realnem času prenehajo delovati."
     },
     "set_home_state": {
       "name": "Nastavi stanje doma",
@@ -41,23 +41,23 @@
       "description": "Hkrati ugasni vse Evon luči."
     },
     "all_blinds_close": {
-      "name": "Zapri vse senčila",
+      "name": "Zapri vsa senčila",
       "description": "Hkrati zapri vsa Evon senčila."
     },
     "all_blinds_open": {
-      "name": "Odpri vse senčila",
+      "name": "Odpri vsa senčila",
       "description": "Hkrati odpri vsa Evon senčila."
     },
     "all_climate_comfort": {
-      "name": "Vsa klima udobje",
+      "name": "Vse klimatske naprave: udobje",
       "description": "Hkrati nastavi vse klimatske naprave v način udobja (dnevni)."
     },
     "all_climate_eco": {
-      "name": "Vsa klima eko",
+      "name": "Vse klimatske naprave: eko",
       "description": "Hkrati nastavi vse klimatske naprave v eko način (varčevanje z energijo/nočni)."
     },
     "all_climate_away": {
-      "name": "Vsa klima odsotnost",
+      "name": "Vse klimatske naprave: odsotnost",
       "description": "Hkrati nastavi vse klimatske naprave v način odsotnosti (zaščita pred zmrzovanjem/vročino). Zaščita pred zmrzovanjem v načinu ogrevanja, zaščita pred vročino v načinu hlajenja."
     },
     "start_recording": {
@@ -88,7 +88,7 @@
   "issues": {
     "connection_failed": {
       "title": "Povezava z Evon Smart Home ni uspela",
-      "description": "Integracija se ni uspela povezati z vašim sistemom Evon Smart Home {failures}-krat zapored.\n\nZadnja napaka: {error}\n\nProsimo preverite:\n- Vaš sistem Evon je vklopljen in povezan z omrežjem\n- URL gostitelja v konfiguraciji integracije je pravilen\n- Vaše omrežje dovoljuje povezave do sistema Evon\n\nIntegracija se bo samodejno obnovila, ko bo povezava ponovno vzpostavljena."
+      "description": "Integracija se ni uspela povezati z vašim sistemom Evon Smart Home {failures}-krat zapored.\n\nZadnja napaka: {error}\n\nProsimo, preverite:\n- Vaš sistem Evon je vklopljen in povezan z omrežjem\n- URL gostitelja v konfiguraciji integracije je pravilen\n- Vaše omrežje dovoljuje povezave do sistema Evon\n\nIntegracija se bo samodejno obnovila, ko bo povezava ponovno vzpostavljena."
     },
     "stale_entities_cleaned": {
       "title": "Odstranjene zastarele entitete",
@@ -102,11 +102,11 @@
       }
     },
     "relay_migrated_to_light": {
-      "title": "Relejna izhodi migrirani v light entitete",
+      "title": "Relejni izhodi migrirani v light entitete",
       "fix_flow": {
         "step": {
           "confirm": {
-            "title": "Relejna izhodi migrirani v light entitete",
+            "title": "Relejni izhodi migrirani v light entitete",
             "description": "Evon relejni izhodi (moduli L1144/L1244) so bili migrirani iz switch entitet v light entitete.\n\n{count} switch entitet je bilo odstranjenih in zamenjanih z light entitetami: {entities}\n\nPosodobite vse avtomatizacije, nadzorne plošče ali skripte, ki se sklicujejo na stare ID-je switch entitet, da bodo uporabljale nove ID-je light entitet."
           }
         }
@@ -201,7 +201,7 @@
         "name": "Energija ta mesec"
       },
       "websocket_status": {
-        "name": "Status WebSocket",
+        "name": "Stanje WebSocketa",
         "state": {
           "connected": "Povezano",
           "disconnected": "Prekinjeno",
@@ -209,7 +209,7 @@
         }
       },
       "websocket_latency": {
-        "name": "Latenca WebSocket"
+        "name": "Latenca WebSocketa"
       },
       "weather_temperature": {
         "name": "Temperatura"
@@ -313,7 +313,7 @@
           "connection_type": "Tip povezave"
         },
         "data_description": {
-          "connection_type": "**Lokalno omrežje** je priporočeno za hitrejše odzive in boljšo zanesljivost. Uporabite **Oddaljen dostop** samo, ko se povezujete izven vašega domačega omrežja."
+          "connection_type": "**Lokalno omrežje** je priporočeno za hitrejše odzive in boljšo zanesljivost. Uporabite **Oddaljen dostop** samo, ko se povezujete zunaj svojega domačega omrežja."
         }
       },
       "local": {
@@ -352,7 +352,7 @@
           "connection_type": "Tip povezave"
         },
         "data_description": {
-          "connection_type": "**Lokalno omrežje** je priporočeno za hitrejše odzive. Uporabite **Oddaljen dostop**, ko se povezujete izven vašega domačega omrežja."
+          "connection_type": "**Lokalno omrežje** je priporočeno za hitrejše odzive. Uporabite **Oddaljen dostop**, ko se povezujete zunaj svojega domačega omrežja."
         }
       },
       "reconfigure_local": {
@@ -378,7 +378,7 @@
       "cannot_connect": "Povezava z Evon Smart Home ni uspela",
       "invalid_auth": "Napačno uporabniško ime ali geslo",
       "rate_limited": "Preveč poskusov prijave. Počakajte minuto in poskusite znova.",
-      "invalid_host": "Neveljaven URL gostitelja. Prosimo vnesite veljaven IP naslov ali ime gostitelja.",
+      "invalid_host": "Neveljaven URL gostitelja. Prosimo, vnesite veljaven IP naslov ali ime gostitelja.",
       "invalid_engine_id": "Neveljaven Engine ID. Mora biti 4-12 alfanumeričnih znakov.",
       "invalid_username": "Uporabniško ime ne sme biti prazno.",
       "invalid_password": "Geslo ne sme biti prazno.",
@@ -414,14 +414,14 @@
             }
           },
           "connection": {
-            "name": "HTTP API proti WebSocket",
+            "name": "HTTP API ali WebSocket",
             "data": {
               "http_only": "Uporabi samo HTTP API (onemogoči WebSocket)",
-              "scan_interval": "Interval opazovanja (sekunde)"
+              "scan_interval": "Interval poizvedovanja (sekunde)"
             },
             "data_description": {
-              "http_only": "Onemogoči WebSocket in uporabi samo HTTP opazovanje. WebSocket je priporočen za takojšnje posodobitve stanja. Omogočite to samo, če imate težave s povezavo z WebSocket. Opomba: Sprememba te možnosti bo ponovno naložila integracijo.",
-              "scan_interval": "Kako pogosto se prevzamejo stanja naprav prek HTTP opazovanja. Uporablja se samo kot rezerva, ko je WebSocket omogočen, ali kot primarna metoda, ko je omogočen način samo HTTP."
+              "http_only": "Onemogočite WebSocket in uporabite samo HTTP poizvedovanje. WebSocket je priporočen za takojšnje posodobitve stanja. Omogočite to samo, če imate težave s povezavo z WebSocket. Opomba: Sprememba te možnosti bo ponovno naložila integracijo.",
+              "scan_interval": "Kako pogosto se prevzamejo stanja naprav prek HTTP poizvedovanja. Uporablja se samo kot rezerva, ko je WebSocket omogočen, ali kot primarna metoda, ko je omogočen način samo HTTP."
             }
           },
           "buttons": {
@@ -446,16 +446,16 @@
           },
           "debug": {
             "name": "Beleženje razhroščevanja",
-            "description": "Omogoči podrobno beleženje za odpravljanje težav.",
+            "description": "Omogočite podrobno beleženje za odpravljanje težav.",
             "data": {
               "debug_api": "API",
               "debug_websocket": "WebSocket",
               "debug_coordinator": "Koordinator"
             },
             "data_description": {
-              "debug_api": "Omogoči beleženje razhroščevanja za HTTP API zahteve in odgovore. Uporabno za odpravljanje težav s povezavo ali preverjanjem pristnosti.",
-              "debug_websocket": "Omogoči beleženje razhroščevanja za WebSocket sporočila. Uporabno za odpravljanje težav s posodobitvami v realnem času.",
-              "debug_coordinator": "Omogoči beleženje razhroščevanja za koordinator podatkov. Uporabno za odpravljanje težav pri obdelavi podatkov in posodobitvah entitet."
+              "debug_api": "Omogočite beleženje razhroščevanja za HTTP API zahteve in odgovore. Uporabno za odpravljanje težav s povezavo ali preverjanjem pristnosti.",
+              "debug_websocket": "Omogočite beleženje razhroščevanja za WebSocket sporočila. Uporabno za odpravljanje težav s posodobitvami v realnem času.",
+              "debug_coordinator": "Omogočite beleženje razhroščevanja za koordinator podatkov. Uporabno za odpravljanje težav pri obdelavi podatkov in posodobitvah entitet."
             }
           },
           "weather": {
