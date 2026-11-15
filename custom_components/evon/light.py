@@ -273,8 +273,9 @@ class EvonLight(EvonEntity, LightEntity):
                 # Convert from Home Assistant 0-255 to Evon 0-100 and clamp to valid range
                 brightness = _ha_to_evon_brightness(kwargs[ATTR_BRIGHTNESS])
                 await self._api.set_light_brightness(self._instance_id, brightness)
-            elif ATTR_COLOR_TEMP_KELVIN not in kwargs:
-                # Only turn on if no brightness or color temp change
+            elif ATTR_COLOR_TEMP_KELVIN not in kwargs or not actual_is_on:
+                # Plain turn-on, or a colour-temperature-only turn_on of a light that
+                # is off: light.turn_on must switch it on, SetColorTemp alone may not.
                 await self._api.turn_on_light(self._instance_id)
         except EvonApiError:
             # Reset optimistic state so UI shows actual device state

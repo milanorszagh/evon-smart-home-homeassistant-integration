@@ -126,7 +126,7 @@ Check these before updating:
   is already open or closing one that is closed no longer shows it as moving (the next
   click was mistaken for "stop"); brightness is converted with consistent rounding; a target
   temperature like 21.3 °C is confirmed instead of being shown as pending; `climate.set_temperature`
-  honours an `hvac_mode` passed with it; the cooling mode is always offered while the room
+  honours an `hvac_mode` passed with it; setting only the colour temperature of a light that is off now also switches it on; the cooling mode is always offered while the room
   reports cooling; min/max temperature never disappear when data is missing.
 - **Thermostats always showed "Off".** The HVAC mode followed the valve (whether the room
   is heating at this moment), so a room at its target temperature — most of the time — was

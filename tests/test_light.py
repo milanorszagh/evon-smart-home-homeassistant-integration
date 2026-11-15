@@ -173,6 +173,51 @@ async def test_rgbw_light_set_color_temp(hass, mock_config_entry_v2, mock_evon_a
 
 
 @pytest.mark.asyncio
+async def test_rgbw_light_color_temp_on_off_light_also_switches_it_on(hass, mock_config_entry_v2, mock_evon_api_class):
+    """light.turn_on with only a colour temperature must turn an off light on (CTRL-7)."""
+    import copy
+
+    from tests.conftest import MOCK_INSTANCE_DETAILS
+
+    details = copy.deepcopy(MOCK_INSTANCE_DETAILS)
+    details["rgbw_light_1"]["IsOn"] = False
+    mock_evon_api_class.get_instance.side_effect = lambda instance_id: copy.deepcopy(details.get(instance_id, {}))
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get("light.rgbw_light").state == "off"
+
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.rgbw_light", "color_temp_kelvin": 3000},
+        blocking=True,
+    )
+
+    mock_evon_api_class.set_light_color_temp.assert_called_once_with("rgbw_light_1", 3000)
+    mock_evon_api_class.turn_on_light.assert_called_once_with("rgbw_light_1")
+
+
+@pytest.mark.asyncio
+async def test_rgbw_light_color_temp_on_lit_light_does_not_resend_switch_on(
+    hass, mock_config_entry_v2, mock_evon_api_class
+):
+    """Changing only the colour temperature of a light that is on sends no SwitchOn."""
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.rgbw_light", "color_temp_kelvin": 3000},
+        blocking=True,
+    )
+
+    mock_evon_api_class.turn_on_light.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_rgbw_light_color_temp_value(hass, mock_config_entry_v2, mock_evon_api_class):
     """Check that the color_temp_kelvin attribute matches the mock data (4000K)."""
     mock_config_entry_v2.add_to_hass(hass)
