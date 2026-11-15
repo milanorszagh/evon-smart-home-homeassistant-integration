@@ -1,53 +1,24 @@
-"""Unit tests for base entity (no HA framework required)."""
+"""Unit tests for the base entity, against Home Assistant's real CoordinatorEntity."""
 
 from __future__ import annotations
 
-import sys
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-import pytest
+from tests.conftest import requires_ha_test_framework
+
+pytestmark = requires_ha_test_framework
 
 
 class TestBaseEntityLogic:
-    """Tests for EvonEntity logic using mocked HA dependencies."""
+    """Tests for EvonEntity logic.
 
-    @pytest.fixture(autouse=True)
-    def setup_mocks(self):
-        """Set up mocks for Home Assistant modules."""
-        modules_to_mock = {
-            "homeassistant": MagicMock(),
-            "homeassistant.config_entries": MagicMock(),
-            "homeassistant.core": MagicMock(),
-            "homeassistant.helpers": MagicMock(),
-            "homeassistant.helpers.device_registry": MagicMock(),
-            "homeassistant.helpers.update_coordinator": MagicMock(),
-        }
+    No sys.modules patching: it had no effect once base_entity was imported, and
+    deleting base_entity/const on teardown gave later imports a second EvonEntity
+    class and _SNAPSHOT_UNSET sentinel (TQ-SETUP-10). The conftest stand-ins (or
+    the real HA when installed) make the module importable.
+    """
 
-        # Set up specific mock behaviors - CoordinatorEntity needs to support subscripting
-        class MockCoordinatorEntity:
-            def __init__(self, coordinator):
-                self.coordinator = coordinator
-
-            def __class_getitem__(cls, item):
-                return cls
-
-        modules_to_mock["homeassistant.helpers.update_coordinator"].CoordinatorEntity = MockCoordinatorEntity
-        modules_to_mock["homeassistant.helpers.device_registry"].DeviceInfo = dict
-        modules_to_mock["homeassistant.core"].callback = lambda f: f
-
-        with patch.dict(sys.modules, modules_to_mock):
-            yield
-
-        # Clear only the modules this test imported (not all evon modules,
-        # which would break other tests that hold references to them)
-        for mod_name in list(sys.modules.keys()):
-            if mod_name in (
-                "custom_components.evon.base_entity",
-                "custom_components.evon.const",
-            ):
-                del sys.modules[mod_name]
-
-    def test_available_when_data_exists(self, setup_mocks):
+    def test_available_when_data_exists(self):
         """Test entity is available when coordinator has data."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -62,7 +33,7 @@ class TestBaseEntityLogic:
 
         assert entity.available is True
 
-    def test_unavailable_when_no_data(self, setup_mocks):
+    def test_unavailable_when_no_data(self):
         """Test entity is unavailable when coordinator has no data."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -77,7 +48,7 @@ class TestBaseEntityLogic:
 
         assert entity.available is False
 
-    def test_unavailable_when_update_failed(self, setup_mocks):
+    def test_unavailable_when_update_failed(self):
         """Test entity is unavailable when last update failed."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -92,7 +63,7 @@ class TestBaseEntityLogic:
 
         assert entity.available is False
 
-    def test_extra_state_attributes_basic(self, setup_mocks):
+    def test_extra_state_attributes_basic(self):
         """Test basic extra state attributes."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -113,7 +84,7 @@ class TestBaseEntityLogic:
         assert attrs["integration"] == "evon"
         assert "room" not in attrs
 
-    def test_extra_state_attributes_with_room(self, setup_mocks):
+    def test_extra_state_attributes_with_room(self):
         """Test extra state attributes include room name."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -130,7 +101,7 @@ class TestBaseEntityLogic:
 
         assert attrs["room"] == "Living Room"
 
-    def test_extra_state_attributes_with_websocket(self, setup_mocks):
+    def test_extra_state_attributes_with_websocket(self):
         """Test extra state attributes include websocket status."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -147,7 +118,7 @@ class TestBaseEntityLogic:
 
         assert attrs["websocket_connected"] is True
 
-    def test_build_device_info_basic(self, setup_mocks):
+    def test_build_device_info_basic(self):
         """Test building basic device info."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -170,7 +141,7 @@ class TestBaseEntityLogic:
         assert "via_device" not in info
         assert "suggested_area" not in info
 
-    def test_build_device_info_omits_via_device_id_when_hub_unknown(self, setup_mocks):
+    def test_build_device_info_omits_via_device_id_when_hub_unknown(self):
         """`via_device_id=None` would actively unlink the device; the key must be absent instead."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -184,7 +155,7 @@ class TestBaseEntityLogic:
         assert "via_device_id" not in info
         assert "via_device" not in info
 
-    def test_build_device_info_with_room(self, setup_mocks):
+    def test_build_device_info_with_room(self):
         """Test building device info with suggested area."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -199,13 +170,14 @@ class TestBaseEntityLogic:
         assert info["suggested_area"] == "Bedroom"
         assert info["model"] == "Climate Valve"
 
-    def test_has_entity_name_attribute(self, setup_mocks):
+    def test_has_entity_name_attribute(self):
         """Test that EvonEntity has _attr_has_entity_name set to True."""
         from custom_components.evon.base_entity import EvonEntity
 
-        assert EvonEntity._attr_has_entity_name is True
+        entity = EvonEntity(MagicMock(), "light_1", "Light", "", MagicMock())
+        assert entity.has_entity_name is True
 
-    def test_entity_stores_api(self, setup_mocks):
+    def test_entity_stores_api(self):
         """Test that entity stores API reference."""
         from custom_components.evon.base_entity import EvonEntity
 
@@ -217,7 +189,7 @@ class TestBaseEntityLogic:
 
         assert entity._api is mock_api
 
-    def test_hub_link_omits_key_until_hub_registered(self, setup_mocks):
+    def test_hub_link_omits_key_until_hub_registered(self):
         """hub_link() must omit via_device_id while the hub is unknown.
 
         An explicit via_device_id=None would unlink the device from the hub; an
@@ -232,7 +204,7 @@ class TestBaseEntityLogic:
         coordinator.hub_device_id = "hub123"
         assert hub_link(coordinator) == {"via_device_id": "hub123"}
 
-    def test_build_device_info_links_hub_and_area(self, setup_mocks):
+    def test_build_device_info_links_hub_and_area(self):
         """_build_device_info passes via_device_id and suggested_area only when known."""
         from custom_components.evon.base_entity import EvonEntity
 

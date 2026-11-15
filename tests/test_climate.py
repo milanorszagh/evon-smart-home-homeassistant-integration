@@ -11,6 +11,18 @@ from tests.conftest import requires_ha_test_framework
 pytestmark = requires_ha_test_framework
 
 
+def _override_details(mock_api, instance_id, **props):
+    """Serve ``instance_id`` with ``props`` applied, without touching the shared
+    MOCK_INSTANCE_DETAILS (every get_instance call returns a fresh deep copy)."""
+    import copy
+
+    from tests.conftest import MOCK_INSTANCE_DETAILS
+
+    details = copy.deepcopy(MOCK_INSTANCE_DETAILS)
+    details[instance_id].update(props)
+    mock_api.get_instance = AsyncMock(side_effect=lambda iid: copy.deepcopy(details.get(iid, {})))
+
+
 @pytest.mark.asyncio
 async def test_climate_setup(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test climate platform setup creates entities."""
@@ -186,33 +198,22 @@ async def test_climate_cooling_mode_preset(hass, mock_config_entry_v2, mock_evon
     correctly mapped to "comfort" preset. In cooling mode, the mapping is:
     5=away, 6=eco, 7=comfort (vs heating: 2=away, 3=eco, 4=comfort).
     """
-    from tests.conftest import MOCK_INSTANCE_DETAILS
+    # ModeSaved 7 = comfort in cooling mode
+    _override_details(mock_evon_api_class, "climate_1", ModeSaved=7, CoolingMode=True)
 
-    # Set season mode to cooling
-    mock_evon_api_class.get_season_mode.return_value = True  # True = cooling mode
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
 
-    # Update climate mock data for cooling mode
-    MOCK_INSTANCE_DETAILS["climate_1"]["ModeSaved"] = 7  # Comfort in cooling mode
-    MOCK_INSTANCE_DETAILS["climate_1"]["CoolingMode"] = True
+    state = hass.states.get("climate.living_room_climate")
+    assert state is not None
 
-    try:
-        mock_config_entry_v2.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
-        await hass.async_block_till_done()
-
-        state = hass.states.get("climate.living_room_climate")
-        assert state is not None
-
-        # ModeSaved 7 in cooling mode should map to "comfort"
-        assert state.attributes.get("preset_mode") == "comfort"
-        # Season mode should be cooling
-        assert state.attributes.get("season_mode") == "cooling"
-        # When IsOn is True and in cooling mode, hvac_action should be "cooling"
-        assert state.attributes.get("hvac_action") == "cooling"
-    finally:
-        # Reset mock data for other tests
-        MOCK_INSTANCE_DETAILS["climate_1"]["ModeSaved"] = 4
-        MOCK_INSTANCE_DETAILS["climate_1"]["CoolingMode"] = False
+    # ModeSaved 7 in cooling mode should map to "comfort"
+    assert state.attributes.get("preset_mode") == "comfort"
+    # Season mode should be cooling
+    assert state.attributes.get("season_mode") == "cooling"
+    # When IsOn is True and in cooling mode, hvac_action should be "cooling"
+    assert state.attributes.get("hvac_action") == "cooling"
 
 
 @pytest.mark.asyncio
@@ -310,27 +311,19 @@ async def test_climate_hvac_modes_heating(hass, mock_config_entry_v2, mock_evon_
 @pytest.mark.asyncio
 async def test_climate_hvac_modes_cooling_enabled(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test that hvac_modes returns [heat, cool, off] when cooling is enabled."""
-    from tests.conftest import MOCK_INSTANCE_DETAILS
-
     # DisableCooling=False → cooling_enabled=True; CoolingMode=True → is_cooling=True
-    MOCK_INSTANCE_DETAILS["climate_1"]["DisableCooling"] = False
-    MOCK_INSTANCE_DETAILS["climate_1"]["CoolingMode"] = True
+    _override_details(mock_evon_api_class, "climate_1", DisableCooling=False, CoolingMode=True)
 
-    try:
-        mock_config_entry_v2.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
-        await hass.async_block_till_done()
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
 
-        state = hass.states.get("climate.living_room_climate")
-        assert state is not None
-        hvac_modes = state.attributes.get("hvac_modes")
-        assert "heat" in hvac_modes
-        assert "cool" in hvac_modes
-        assert "off" in hvac_modes
-    finally:
-        # Reset mock data for other tests
-        MOCK_INSTANCE_DETAILS["climate_1"].pop("DisableCooling", None)
-        MOCK_INSTANCE_DETAILS["climate_1"]["CoolingMode"] = False
+    state = hass.states.get("climate.living_room_climate")
+    assert state is not None
+    hvac_modes = state.attributes.get("hvac_modes")
+    assert "heat" in hvac_modes
+    assert "cool" in hvac_modes
+    assert "off" in hvac_modes
 
 
 @pytest.mark.asyncio
@@ -448,8 +441,8 @@ async def test_climate_optimistic_preset(hass, mock_config_entry_v2, mock_evon_a
 
 
 @pytest.mark.asyncio
-async def test_climate_unrecognized_preset_mode(hass, mock_config_entry_v2, mock_evon_api_class):
-    """Test that unrecognized preset mode is handled gracefully."""
+async def test_climate_unrecognized_preset_mode_rejected_by_ha(hass, mock_config_entry_v2, mock_evon_api_class):
+    """HA itself rejects a preset outside preset_modes; the integration is never called."""
     mock_config_entry_v2.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
     await hass.async_block_till_done()
@@ -476,113 +469,34 @@ async def test_climate_unrecognized_preset_mode(hass, mock_config_entry_v2, mock
 
 
 class TestClimatePostCommandRecheck:
-    """Test that EvonClimate commands schedule a deferred recheck instead of immediate refresh."""
+    """Climate commands arm the deferred recheck instead of an immediate refresh.
 
-    @pytest.fixture
-    def climate_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Create an EvonClimate with a wired-up mock coordinator."""
-        from custom_components.evon.climate import EvonClimate
-
-        coordinator = MagicMock()
-        coordinator.async_request_refresh = AsyncMock()
-        coordinator.data = {
-            "climates": [
-                {
-                    "id": "climate_1",
-                    "name": "Test Climate",
-                    "current_temperature": 21.5,
-                    "target_temperature": 22.0,
-                    "min_temp": 15.0,
-                    "max_temp": 25.0,
-                    "is_on": True,
-                    "is_cooling": False,
-                    "mode_saved": 4,
-                    "cooling_enabled": False,
-                }
-            ]
-        }
-        coordinator.get_entity_data = MagicMock(
-            return_value={
-                "id": "climate_1",
-                "name": "Test Climate",
-                "current_temperature": 21.5,
-                "target_temperature": 22.0,
-                "min_temp": 15.0,
-                "max_temp": 25.0,
-                "is_on": True,
-                "is_cooling": False,
-                "mode_saved": 4,
-                "cooling_enabled": False,
-            }
-        )
-
-        entry = mock_config_entry_v2
-        api = mock_evon_api_class
-
-        climate = EvonClimate(coordinator, "climate_1", "Test Climate", "Living Room", entry, api)
-        climate.hass = hass
-        climate.entity_id = "climate.test_climate"
-        # Bypass state writing: entity is not registered in the state machine
-        climate.async_write_ha_state = MagicMock()
-        return climate
+    WS is connected and no WS event arrives; every command targets a state the
+    device has NOT reported (heating comfort is reported, so HVAC OFF / eco / a
+    new temperature), otherwise the recheck would be skipped by design.
+    """
 
     @pytest.mark.asyncio
-    async def test_set_hvac_mode_schedules_recheck(self, climate_entity, mock_evon_api_class):
-        """set_hvac_mode schedules a recheck; does not fire immediate HTTP poll."""
-        from homeassistant.components.climate import HVACMode
-
+    @pytest.mark.parametrize(
+        ("method", "args", "kwargs"),
+        [
+            ("async_set_hvac_mode", ("off",), {}),
+            ("async_set_temperature", (), {"temperature": 23.0}),
+            ("async_set_preset_mode", ("eco",), {}),
+        ],
+    )
+    async def test_command_schedules_recheck(self, method, args, kwargs):
         from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
 
-        climate = climate_entity
-        climate.coordinator.async_request_refresh = AsyncMock()
+        climate = _make_climate(ws_connected=True)
 
         with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await climate.async_set_hvac_mode(HVACMode.HEAT)
+            await getattr(climate, method)(*args, **kwargs)
 
-        # No immediate refresh
         climate.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_set_temperature_schedules_recheck(self, climate_entity, mock_evon_api_class):
-        """set_temperature schedules a recheck; does not fire immediate HTTP poll."""
-        from homeassistant.const import ATTR_TEMPERATURE
-
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        climate = climate_entity
-        climate.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await climate.async_set_temperature(**{ATTR_TEMPERATURE: 23.0})
-
-        # No immediate refresh
-        climate.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_set_preset_mode_schedules_recheck(self, climate_entity, mock_evon_api_class):
-        """set_preset_mode schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import (
-            CLIMATE_PRESET_ECO,
-            POST_COMMAND_QUIESCE_PERIOD,
-        )
-
-        climate = climate_entity
-        climate.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await climate.async_set_preset_mode(CLIMATE_PRESET_ECO)
-
-        # No immediate refresh
-        climate.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == climate._do_post_command_recheck
 
 
 class TestClimateReportedTargetRecheck:
@@ -846,3 +760,72 @@ def test_hvac_mode_is_always_one_of_hvac_modes(is_on, is_cooling, cooling_enable
     )
 
     assert climate.hvac_mode in climate.hvac_modes
+
+
+_HEATING_PRESETS = [(2, "away"), (3, "eco"), (4, "comfort")]
+_COOLING_PRESETS = [(5, "away"), (6, "eco"), (7, "comfort")]
+
+
+@pytest.mark.parametrize(
+    ("is_cooling", "mode_saved", "preset"),
+    [(False, m, p) for m, p in _HEATING_PRESETS] + [(True, m, p) for m, p in _COOLING_PRESETS],
+)
+def test_preset_mode_reads_mode_saved_for_the_season(is_cooling, mode_saved, preset):
+    """ModeSaved means different presets per season (AGENTS.md preset table; MUT-23)."""
+    climate = _make_climate({**_CLIMATE_DATA, "is_cooling": is_cooling, "mode_saved": mode_saved})
+
+    assert climate.preset_mode == preset
+
+
+class TestClimatePresetComparisonClear:
+    """Optimistic preset is confirmed only by the season's own ModeSaved value."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("is_cooling", "mode_saved", "preset"),
+        [(False, m, p) for m, p in _HEATING_PRESETS] + [(True, m, p) for m, p in _COOLING_PRESETS],
+    )
+    async def test_matching_report_clears(self, is_cooling, mode_saved, preset):
+        start = 3 if not is_cooling else 6  # eco
+        if mode_saved == start:
+            start = 2 if not is_cooling else 5  # away
+        climate = _make_climate({**_CLIMATE_DATA, "is_cooling": is_cooling, "mode_saved": start})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_preset_mode(preset)
+
+        _report(climate, mode_saved=mode_saved)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_preset is None
+        assert climate._optimistic_state_set_at is None
+        assert climate.preset_mode == preset
+        climate.async_write_ha_state.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_mismatching_report_keeps_optimistic_and_suppresses_write(self):
+        climate = _make_climate()  # heating, comfort
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_preset_mode("eco")
+        climate.async_write_ha_state.reset_mock()
+
+        climate._handle_coordinator_update()  # still ModeSaved 4
+
+        assert climate.preset_mode == "eco"
+        assert climate._optimistic_state_set_at is not None
+        climate.async_write_ha_state.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_heating_value_does_not_confirm_after_season_switch(self):
+        """After a switch to cooling, ModeSaved 3 (heating eco) is not 'eco'; 6 is."""
+        climate = _make_climate({**_CLIMATE_DATA, "is_cooling": True, "mode_saved": 7})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_preset_mode("eco")
+
+        _report(climate, mode_saved=3)
+        climate._handle_coordinator_update()
+        assert climate._optimistic_preset == "eco"
+
+        _report(climate, mode_saved=6)
+        climate._handle_coordinator_update()
+        assert climate._optimistic_preset is None
+        assert climate.preset_mode == "eco"

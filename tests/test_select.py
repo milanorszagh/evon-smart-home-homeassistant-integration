@@ -251,6 +251,7 @@ class TestSelectPostCommandRecheck:
         # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == entity._do_post_command_recheck
 
     @pytest.mark.asyncio
     async def test_season_mode_select_schedules_recheck(self, season_mode_entity, mock_evon_api_class):
@@ -268,6 +269,7 @@ class TestSelectPostCommandRecheck:
         # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == entity._do_post_command_recheck
 
     @pytest.mark.asyncio
     async def test_home_state_failed_command_shows_device_state(self, home_state_entity):

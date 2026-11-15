@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -305,12 +306,50 @@ class TestCoverHandleCoordinatorUpdate:
         api = MagicMock()
         cover = EvonCover(coordinator, "blind_1", "Test Blind", "", entry, api)
 
+        cover.async_write_ha_state = MagicMock()
         for attr, val in optimistic.items():
             setattr(cover, attr, val)
 
         coordinator.get_entity_data.return_value = update_data
         cover._handle_coordinator_update()
         return cover
+
+    def test_unconfirmed_value_inside_quiesce_suppresses_write(self):
+        """A fresh timestamp (inside the 5 s quiesce) with a mismatching report keeps
+        the optimistic value and skips the state write (TQ-CTRL-10)."""
+        ts = time.monotonic()
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": ts},
+            {"position": 20, "angle": 0},
+        )
+        assert cover._optimistic_position == 50
+        assert cover._optimistic_state_set_at == ts
+        cover.async_write_ha_state.assert_not_called()
+
+    def test_confirming_value_inside_quiesce_writes_state(self):
+        """A confirming report lifts the entity out of quiesce at once."""
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": time.monotonic()},
+            {"position": 50, "angle": 0},
+        )
+        assert cover._optimistic_state_set_at is None
+        cover.async_write_ha_state.assert_called_once()
+
+    def test_unconfirmed_value_after_quiesce_writes_state(self):
+        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
+
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {
+                "_optimistic_position": 50,
+                "_optimistic_state_set_at": time.monotonic() - POST_COMMAND_QUIESCE_PERIOD - 1,
+            },
+            {"position": 20, "angle": 0},
+        )
+        assert cover._optimistic_position == 50
+        cover.async_write_ha_state.assert_called_once()
 
     def test_clears_position_within_tolerance(self):
         # Optimistic HA 50.  Evon 51 -> HA 49.  |49-50|=1 <= 2 -> cleared

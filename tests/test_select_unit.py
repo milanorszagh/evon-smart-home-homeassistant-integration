@@ -56,13 +56,10 @@ def setup_select_mocks():
         def async_write_ha_state(self):
             pass
 
+    # HA's own option validation (raw Evon IDs / unknown values rejected before the
+    # entity is called) is tested against the real SelectEntity in test_select.py.
     class MockSelectEntity:
-        """Mirror the option validation of HA's SelectEntity service handler."""
-
-        async def async_handle_select_option(self, option):
-            if option not in self._attr_options:
-                raise ValueError(f"Option {option} is not valid")
-            await self.async_select_option(option)
+        pass
 
     sys.modules["homeassistant.helpers.update_coordinator"].CoordinatorEntity = MockCoordinatorEntity
     sys.modules["homeassistant.helpers.device_registry"].DeviceInfo = dict
@@ -341,21 +338,6 @@ class TestHomeStateSelectOptionKeys:
         await select.async_select_option("night")
         select._api.activate_home_state.assert_awaited_once_with("HomeStateNight")
         assert select._optimistic_option == "night"
-
-    async def test_service_handler_rejects_raw_evon_id(self):
-        """The raw Evon IDs (options before v1.23.0) are no longer accepted since v1.25.0."""
-        states = [{"id": "HomeStateAtHome"}, {"id": "HomeStateNight"}]
-        select = _make_controllable_home_state_select(states, "HomeStateAtHome")
-        with pytest.raises(ValueError):
-            await select.async_handle_select_option("HomeStateNight")
-        select._api.activate_home_state.assert_not_awaited()
-
-    async def test_service_handler_rejects_unknown_values(self):
-        states = [{"id": "HomeStateAtHome"}, {"id": "HomeStateNight"}]
-        select = _make_controllable_home_state_select(states, "HomeStateAtHome")
-        with pytest.raises(ValueError):
-            await select.async_handle_select_option("party")
-        select._api.activate_home_state.assert_not_awaited()
 
     async def test_select_option_rejects_unknown_value(self):
         states = [{"id": "HomeStateAtHome"}, {"id": "HomeStateNight"}]
