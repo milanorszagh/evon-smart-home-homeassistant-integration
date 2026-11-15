@@ -471,7 +471,9 @@ class TestEvonCameraRemoval:
     async def test_removal_stops_an_active_recording(self):
         cam, _, _ = _live_camera()
         cam.hass.data = {"evon": {"test_entry": {"cameras": {"Intercom1.Cam": cam}}}}
-        cam._recorder = MagicMock(is_recording=True)
+        from custom_components.evon.camera_recorder import RecordingState
+
+        cam._recorder = MagicMock(is_recording=True, state=RecordingState.RECORDING)
         cam._recorder.async_stop = AsyncMock(return_value=None)
 
         await cam.async_will_remove_from_hass()
@@ -483,12 +485,30 @@ class TestEvonCameraRemoval:
     async def test_removal_without_recording_does_not_stop(self):
         cam, _, _ = _live_camera()
         cam.hass.data = {"evon": {"test_entry": {"cameras": {"Intercom1.Cam": cam}}}}
-        cam._recorder = MagicMock(is_recording=False)
+        from custom_components.evon.camera_recorder import RecordingState
+
+        cam._recorder = MagicMock(is_recording=False, state=RecordingState.IDLE)
         cam._recorder.async_stop = AsyncMock()
 
         await cam.async_will_remove_from_hass()
 
         cam._recorder.async_stop.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_removal_cancels_a_recording_that_is_still_starting(self):
+        """A start that is still in its disk/library checks (STARTING) must be
+        cancelled too, or it finishes after removal and runs the capture loop
+        against a removed entity for up to max_duration (REVIEW-D3)."""
+        cam, _, _ = _live_camera()
+        cam.hass.data = {"evon": {"test_entry": {"cameras": {"Intercom1.Cam": cam}}}}
+        from custom_components.evon.camera_recorder import RecordingState
+
+        cam._recorder = MagicMock(is_recording=False, state=RecordingState.STARTING)
+        cam._recorder.async_stop = AsyncMock(return_value=None)
+
+        await cam.async_will_remove_from_hass()
+
+        cam._recorder.async_stop.assert_awaited_once()
 
 
 # =============================================================================

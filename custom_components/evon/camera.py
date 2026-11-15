@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .base_entity import EvonEntity
-from .camera_recorder import EvonCameraRecorder
+from .camera_recorder import EvonCameraRecorder, RecordingState
 from .const import (
     CAMERA_IMAGE_UPDATE_TIMEOUT,
     CONF_MAX_RECORDING_DURATION,
@@ -309,7 +309,9 @@ class EvonCamera(EvonEntity, Camera):
     async def async_will_remove_from_hass(self) -> None:
         """Clean up recorder and unregister from shared registry."""
         self.hass.data[DOMAIN][self._entry.entry_id]["cameras"].pop(self._instance_id, None)
-        if self._recorder.is_recording:
+        # Also while STARTING: otherwise the start finishes after removal and the
+        # capture loop runs against a removed entity (async_stop cancels a start).
+        if self._recorder.state != RecordingState.IDLE:
             _LOGGER.debug("Stopping active recording for %s on entity removal", self.entity_id)
             await self._recorder.async_stop()
         await super().async_will_remove_from_hass()
