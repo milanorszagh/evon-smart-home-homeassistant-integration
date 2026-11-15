@@ -26,6 +26,7 @@ def make_ws_coordinator():
     obj._button_detector = None
     obj._button_double_click_delay = 0.8
     obj.hass = MagicMock()
+    obj.config_entry = MagicMock()
     obj._maybe_import_energy_statistics = MagicMock()
     for name in (
         "_handle_ws_values_changed",
@@ -265,7 +266,8 @@ class TestCopyOnWriteWSUpdates:
         ):
             coordinator._handle_ws_values_changed("light_1", {"IsOn": False})
 
-        coordinator.hass.async_create_task.assert_called_once()
+        # Tied to the config entry, so an unload cancels it (COORD-18).
+        coordinator.config_entry.async_create_background_task.assert_called_once()
         assert data["lights"][0] is light
         assert ("lights", "light_1") not in coordinator._ws_update_timestamps
         coordinator.async_update_listeners.assert_not_called()

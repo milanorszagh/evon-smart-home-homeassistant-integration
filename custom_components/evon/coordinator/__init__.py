@@ -1057,7 +1057,8 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 translation_key=REPAIR_WEBSOCKET_DISCONNECTED,
             )
             # Trigger an immediate refresh to get latest state
-            self.hass.async_create_task(
+            self.config_entry.async_create_background_task(
+                self.hass,
                 self.async_request_refresh(),
                 name="evon_ws_disconnect_refresh",
             )
@@ -1118,7 +1119,8 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 exc_info=True,
             )
             # Schedule HTTP refresh to recover from the conversion failure
-            self.hass.async_create_task(
+            self.config_entry.async_create_background_task(
+                self.hass,
                 self.async_request_refresh(),
                 name="evon_ws_conversion_refresh",
             )
@@ -1318,7 +1320,8 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not force and is_import_rate_limited(self.hass, instance_id):
             return
 
-        self.hass.async_create_task(
+        self.config_entry.async_create_background_task(
+            self.hass,
             import_energy_statistics(
                 hass=self.hass,
                 meter_id=instance_id,

@@ -1487,7 +1487,7 @@ class TestEnergyImportRateLimitPreCheck:
         from unittest.mock import patch
 
         entity_data = {"name": "Meter", "energy_data_month": [1.0, 2.0]}
-        with patch.object(hass, "async_create_task") as mock_create_task:
+        with patch.object(mock_config_entry, "async_create_background_task") as mock_create_task:
             coordinator._maybe_import_energy_statistics("SmartMeter1", entity_data)
 
         mock_create_task.assert_not_called()
@@ -1513,14 +1513,14 @@ class TestEnergyImportRateLimitPreCheck:
 
         created = []
 
-        def _capture(coro, *args, **kwargs):
+        def _capture(_hass, coro, *args, **kwargs):
             created.append(coro)
             # Close instead of running: the import itself needs the recorder,
             # which isn't set up here — this test only asserts task creation.
             coro.close()
             return MagicMock()
 
-        with patch.object(hass, "async_create_task", side_effect=_capture):
+        with patch.object(mock_config_entry, "async_create_background_task", side_effect=_capture):
             coordinator._maybe_import_energy_statistics("SmartMeter1", entity_data)
         await hass.async_block_till_done()
 
@@ -1549,14 +1549,14 @@ class TestEnergyImportRateLimitPreCheck:
 
         created = []
 
-        def _capture(coro, *args, **kwargs):
+        def _capture(_hass, coro, *args, **kwargs):
             created.append(coro)
             # Close instead of running: the import itself needs the recorder,
             # which isn't set up here — this test only asserts task creation.
             coro.close()
             return MagicMock()
 
-        with patch.object(hass, "async_create_task", side_effect=_capture):
+        with patch.object(mock_config_entry, "async_create_background_task", side_effect=_capture):
             coordinator._maybe_import_energy_statistics("SmartMeter1", entity_data, force=True)
         await hass.async_block_till_done()
 
