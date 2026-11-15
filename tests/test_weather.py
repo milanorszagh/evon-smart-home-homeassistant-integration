@@ -643,3 +643,37 @@ class TestWeatherPolling:
         await hass.async_block_till_done(wait_background_tasks=True)
 
         assert self._station_reads(mock_evon_api_class) == reads
+
+    async def test_failed_station_read_keeps_previous_values(self, hass, mock_evon_api_class):
+        """COORD-17: one failed read on the 30 s tick must not blank every
+        weather entity (recorded as gaps) — the previous reading stays."""
+        from datetime import timedelta
+
+        from homeassistant.util import dt as dt_util
+        from pytest_homeassistant.common import async_fire_time_changed
+
+        from custom_components.evon.const import ENTITY_TYPE_WEATHER, WEATHER_POLL_INTERVAL
+
+        _, coordinator = await self._setup(hass, mock_evon_api_class, [12.5])
+
+        async def _proxy(hc_id, path):
+            if path == "/instances":
+                return [{"ID": "WeatherStation1525", "Name": "Dining", "ClassName": EVON_CLASS_WEATHER_PROXY}]
+            raise TimeoutError("proxy timeout")
+
+        mock_evon_api_class.get_via_home_connect = AsyncMock(side_effect=_proxy)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=WEATHER_POLL_INTERVAL + 1))
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert mock_evon_api_class.get_via_home_connect.await_count >= 1
+        assert hass.states.get("sensor.dining_temperature").state == "12.5"
+        assert coordinator.get_entity_data(ENTITY_TYPE_WEATHER, "WeatherStation1525") is not None
+
+    async def test_tick_while_a_tick_is_running_is_skipped(self, hass, mock_evon_api_class):
+        _, coordinator = await self._setup(hass, mock_evon_api_class, [12.5])
+        reads = self._station_reads(mock_evon_api_class)
+
+        coordinator._weather_poll_running = True
+        await coordinator._async_weather_tick(None)
+
+        assert self._station_reads(mock_evon_api_class) == reads

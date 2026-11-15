@@ -634,6 +634,15 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data = self.data
         if not data:
             return
+        # A station whose read failed this tick keeps its previous reading
+        # instead of blanking all its entities for 30 s (recorded as gaps).
+        fresh_ids = {s["id"] for s in stations if s and "id" in s}
+        known_ids = {source[1] for source in self._weather_sources or []}
+        stations = stations + [
+            previous
+            for previous in self._weather_stations or []
+            if previous and previous.get("id") in known_ids and previous["id"] not in fresh_ids
+        ]
         self._weather_stations = stations
         # Same pattern as a WebSocket update: replace the list, update the index,
         # notify listeners — without async_set_updated_data, which would reset
