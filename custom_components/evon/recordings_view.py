@@ -17,11 +17,18 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+import re
 
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.helpers.http import KEY_HASS
 
 _LOGGER = logging.getLogger(__name__)
+
+# The only names the recorder writes (``<safe camera name>_YYYYMMDD_HHMMSS.mp4``,
+# the same shape ``_scan_recordings`` lists). Anything else in the folder — e.g.
+# an .html/.svg uploaded via Samba — would be active content on the HA origin.
+_RECORDING_NAME = re.compile(r"[A-Za-z0-9_-]+_\d{8}_\d{6}\.mp4")
 
 
 class EvonRecordingsView(HomeAssistantView):
@@ -36,17 +43,28 @@ class EvonRecordingsView(HomeAssistantView):
         self._recordings_dir = Path(recordings_dir).resolve()
 
     async def get(self, request: web.Request, filename: str) -> web.StreamResponse:
-        """Serve a single recording file, rejecting path traversal.
+        """Serve a single recording file, rejecting anything else.
 
-        The ``{filename}`` route segment cannot itself contain a ``/``, but we
-        still reject separators / dot segments and confirm the resolved path
-        stays inside the recordings directory before serving.
+        Only recorder-shaped names are accepted (no separators or dot segments
+        can match), and the resolved path must be a regular file inside the
+        recordings directory (a symlink pointing outside is refused).
         """
-        if "/" in filename or "\\" in filename or filename in ("", ".", ".."):
+        if not _RECORDING_NAME.fullmatch(filename):
             raise web.HTTPNotFound
 
+        hass = request.app[KEY_HASS]
+        candidate = await hass.async_add_executor_job(self._resolve_recording, filename)
+        if candidate is None:
+            raise web.HTTPNotFound
+
+        return web.FileResponse(
+            candidate,
+            headers={"Content-Type": "video/mp4", "X-Content-Type-Options": "nosniff"},
+        )
+
+    def _resolve_recording(self, filename: str) -> Path | None:
+        """Return the confined, existing recording path (filesystem I/O; executor)."""
         candidate = (self._recordings_dir / filename).resolve()
         if not candidate.is_relative_to(self._recordings_dir) or not candidate.is_file():
-            raise web.HTTPNotFound
-
-        return web.FileResponse(candidate)
+            return None
+        return candidate
