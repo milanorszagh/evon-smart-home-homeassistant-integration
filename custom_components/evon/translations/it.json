@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Riconnetti WebSocket",
-      "description": "Riconnetti la connessione WebSocket al sistema Evon. Usa questo se gli aggiornamenti in tempo reale smettono di funzionare."
+      "description": "Ristabilisci la connessione WebSocket con il sistema Evon. Usalo se gli aggiornamenti in tempo reale smettono di funzionare."
     },
     "set_home_state": {
       "name": "Imposta stato casa",
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entità telecamera",
-          "description": "L'entità telecamera da fermare la registrazione."
+          "description": "L'entità telecamera di cui fermare la registrazione."
         }
       }
     }
@@ -124,7 +124,7 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "ring": "Suoneria"
+              "ring": "Squillo"
             }
           }
         }
@@ -261,8 +261,8 @@
       "season_mode": {
         "name": "Modalità stagionale",
         "state": {
-          "heating": "Riscaldamento (Inverno)",
-          "cooling": "Raffreddamento (Estate)"
+          "heating": "Riscaldamento (inverno)",
+          "cooling": "Raffreddamento (estate)"
         }
       },
       "home_state": {
@@ -299,8 +299,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Riscaldamento (Inverno)",
-        "cooling": "Raffreddamento (Estate)"
+        "heating": "Riscaldamento (inverno)",
+        "cooling": "Raffreddamento (estate)"
       }
     }
   },
@@ -338,7 +338,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Ri-autenticare Evon Smart Home",
+        "title": "Riautentica Evon Smart Home",
         "description": "Le credenziali del sistema Evon Smart Home non sono più valide. Inserisci le credenziali aggiornate.",
         "data": {
           "username": "Nome utente",
@@ -386,7 +386,7 @@
     },
     "abort": {
       "already_configured": "Questo sistema Evon è già configurato",
-      "reauth_successful": "Ri-autenticazione riuscita",
+      "reauth_successful": "Riautenticazione riuscita",
       "reconfigure_successful": "Configurazione aggiornata con successo"
     }
   },
@@ -420,7 +420,7 @@
               "scan_interval": "Intervallo di polling (secondi)"
             },
             "data_description": {
-              "http_only": "Disabilita WebSocket e usa solo il polling HTTP. WebSocket è consigliato per aggiornamenti di stato istantanei. Abilita questo solo se riscontri problemi di connessione con WebSocket. Nota: La modifica di questa opzione ricaricherà l'integrazione.",
+              "http_only": "Disabilita WebSocket e usa solo il polling HTTP. WebSocket è consigliato per aggiornamenti di stato istantanei. Abilitalo solo se riscontri problemi di connessione con WebSocket. Nota: La modifica di questa opzione ricaricherà l'integrazione.",
               "scan_interval": "Quanto spesso recuperare gli stati dei dispositivi tramite polling HTTP. Utilizzato solo come fallback quando WebSocket è abilitato, o come metodo primario quando è abilitata la modalità solo HTTP."
             }
           },
@@ -446,7 +446,7 @@
           },
           "debug": {
             "name": "Log di debug",
-            "description": "Abilita la registrazione dettagliata per la risoluzione dei problemi.",
+            "description": "Abilita il log dettagliato per la risoluzione dei problemi.",
             "data": {
               "debug_api": "API",
               "debug_websocket": "WebSocket",
@@ -465,8 +465,8 @@
               "weather_station_id": "ID stazione meteo"
             },
             "data_description": {
-              "weather_home_connect_id": "Opzionale. Impostare solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza del proxy Home Connect (es. evonHomeConnect4939). Impostare entrambi gli ID; lasciarli entrambi vuoti per il rilevamento automatico.",
-              "weather_station_id": "Opzionale. Impostare solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza della stazione meteo (es. WeatherStation1525). Impostare entrambi gli ID; lasciarli entrambi vuoti per il rilevamento automatico."
+              "weather_home_connect_id": "Opzionale. Imposta solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza del proxy Home Connect (es. evonHomeConnect4939). Imposta entrambi gli ID; lasciali entrambi vuoti per il rilevamento automatico.",
+              "weather_station_id": "Opzionale. Imposta solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza della stazione meteo (es. WeatherStation1525). Imposta entrambi gli ID; lasciali entrambi vuoti per il rilevamento automatico."
             }
           }
         }
