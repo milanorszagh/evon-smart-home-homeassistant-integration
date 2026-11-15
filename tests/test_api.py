@@ -629,6 +629,81 @@ class TestEvonApiWebSocketControl:
         sock.send_str.assert_awaited_once()
         mock_api_with_ws._request.assert_not_called()
 
+    @staticmethod
+    def _ws_that_times_out():
+        """A connected WS client whose request was sent but never answered."""
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)  # what the real client returns on timeout
+        mock_ws.call_method_checked = AsyncMock(side_effect=EvonWsTimeoutError("Request timeout: CallMethod"))
+        return mock_ws
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("instance_id", "class_name", "api_call", "evon_method"),
+        [
+            ("Radiator1", "Heating.BathroomRadiator", "turn_off_bathroom_radiator", "Switch"),
+            ("Scene1", "System.SceneApp", "execute_scene", "Execute"),
+        ],
+    )
+    async def test_non_idempotent_command_not_resent_after_ws_timeout(
+        self, mock_api_with_ws, instance_id, class_name, api_call, evon_method
+    ):
+        """NET-6: the radiator Switch is a toggle and a scene Execute runs the scene. A WS
+        timeout means the frame left and may still execute (serial controller), so an
+        HTTP re-send would toggle the radiator back on / run the scene twice."""
+        mock_api_with_ws.set_instance_classes([{"ID": instance_id, "ClassName": class_name}])
+        mock_ws = self._ws_that_times_out()
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        with pytest.raises(EvonApiError, match="not re-sending"):
+            await getattr(mock_api_with_ws, api_call)(instance_id)
+
+        assert mock_ws.call_method.await_count + mock_ws.call_method_checked.await_count == 1
+        mock_api_with_ws._request.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_idempotent_command_uses_http_when_ws_frame_never_sent(self, mock_api_with_ws):
+        """NET-6: if the frame provably never left, the single HTTP send is safe."""
+        from custom_components.evon.api import EvonWsNotConnectedError
+
+        mock_api_with_ws.set_instance_classes([{"ID": "Radiator1", "ClassName": "Heating.BathroomRadiator"}])
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)
+        mock_ws.call_method_checked = AsyncMock(side_effect=EvonWsNotConnectedError("WebSocket closed before send"))
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        await mock_api_with_ws.turn_off_bathroom_radiator("Radiator1")
+
+        mock_api_with_ws._request.assert_awaited_once_with("POST", "/instances/Radiator1/Switch", [])
+
+    @pytest.mark.asyncio
+    async def test_idempotent_command_still_falls_back_after_ws_timeout(self, mock_api_with_ws):
+        """Explicit commands (SwitchOff) are safe to repeat and keep the HTTP fallback."""
+        mock_ws = self._ws_that_times_out()
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        await mock_api_with_ws.turn_off_light("Light1")
+
+        mock_api_with_ws._request.assert_awaited_once_with("POST", "/instances/Light1/AmznTurnOff", [])
+
+    @pytest.mark.asyncio
+    async def test_door_opener_via_generic_call_method_is_not_resent(self, mock_api_with_ws):
+        """NET-8: routing the door opener through the generic call_method must not
+        reach the re-send-after-timeout path either."""
+        mock_api_with_ws.set_instance_classes(
+            [{"ID": "Intercom2N1000", "ClassName": "Security.Intercom.2N.Intercom2N"}]
+        )
+        mock_api_with_ws.set_ws_client(self._ws_that_times_out())
+
+        with pytest.raises(EvonApiError):
+            await mock_api_with_ws.call_method("Intercom2N1000", "SwitchOnFor", ["2"])
+
+        mock_api_with_ws._request.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_open_intercom_door_falls_back_to_http_when_ws_never_sent(self, mock_api_with_ws):
         """If the frame never left (socket closed before send), HTTP is safe."""

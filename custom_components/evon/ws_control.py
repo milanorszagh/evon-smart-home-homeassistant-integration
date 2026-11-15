@@ -114,12 +114,16 @@ class WsControlMapping:
         method_name: Method name for CallMethod (used when property_name is None).
         value_fn: Function to compute value from params, or static value.
         fire_and_forget: If True, don't wait for response (for methods that don't send MethodReturn).
+        idempotent: False for commands whose repetition changes the result (a toggle,
+            running a scene, a door pulse). ``EvonApi.call_method`` sends those at most
+            once: after the WS frame has left it never re-sends over HTTP.
     """
 
     property_name: str | None
     method_name: str | None
     value_fn: Any | Callable[[list | None], Any]
     fire_and_forget: bool = False
+    idempotent: bool = True
 
     def get_value(self, params: list | None) -> Any:
         """Get the value to set, evaluating value_fn if needed."""
@@ -206,21 +210,28 @@ HOME_STATE_MAPPINGS: dict[str, WsControlMapping] = {
 # - Switch: Toggle on/off (WORKS)
 # - SwitchOff: Does NOT work (acknowledged but no effect)
 BATHROOM_RADIATOR_MAPPINGS: dict[str, WsControlMapping] = {
-    "Switch": WsControlMapping(None, "Switch", None),
+    # Toggle: a second send (HTTP fallback after a WS timeout) would flip it back.
+    "Switch": WsControlMapping(None, "Switch", None, idempotent=False),
     "SwitchOneTime": WsControlMapping(None, "SwitchOneTime", None),
 }
 
 # Scene control mappings (System.SceneApp)
 SCENE_MAPPINGS: dict[str, WsControlMapping] = {
-    "Execute": WsControlMapping(None, "Execute", None),
+    # Not idempotent: a re-send runs the scene a second time.
+    "Execute": WsControlMapping(None, "Execute", None, idempotent=False),
 }
 
 # Intercom control mappings (Security.Intercom.2N.Intercom2N)
 # Door opener: SwitchOnFor([seconds]) with the pulse length as a string, mirroring the
 # verified HTTP call POST /api/instances/<intercom>/SwitchOnFor with body ["2"].
+# Not idempotent: a second pulse releases the door again, so it is never re-sent over
+# HTTP once the WS frame has left (EvonApi.open_intercom_door / call_method).
 INTERCOM_MAPPINGS: dict[str, WsControlMapping] = {
     "SwitchOnFor": WsControlMapping(
-        None, "SwitchOnFor", lambda params: params if params else [str(DEFAULT_DOOR_OPEN_SECONDS)]
+        None,
+        "SwitchOnFor",
+        lambda params: params if params else [str(DEFAULT_DOOR_OPEN_SECONDS)],
+        idempotent=False,
     ),
 }
 

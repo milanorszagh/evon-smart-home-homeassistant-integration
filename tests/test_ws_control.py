@@ -212,6 +212,8 @@ class TestIntercomMappings:
         assert m.fire_and_forget is False
         assert m.get_value(None) == [str(DEFAULT_DOOR_OPEN_SECONDS)]
         assert m.get_value(["5"]) == ["5"]
+        # NET-8: marked so the generic call_method never re-sends it over HTTP
+        assert m.idempotent is False
 
     def test_intercom_class_mapped(self):
         from custom_components.evon.const import EVON_CLASS_INTERCOM_2N
@@ -222,6 +224,21 @@ class TestIntercomMappings:
 
 class TestClassControlMappings:
     """Test that all Evon class names are mapped correctly."""
+
+    def test_only_repeat_sensitive_commands_are_non_idempotent(self):
+        """NET-6/NET-8: exactly the toggle, the scene run and the door pulse are sent at
+        most once; every other command keeps the HTTP fallback after a WS timeout."""
+        non_idempotent = {
+            (cls, method)
+            for cls, mappings in CLASS_CONTROL_MAPPINGS.items()
+            for method, mapping in mappings.items()
+            if not mapping.idempotent
+        }
+        assert non_idempotent == {
+            ("Heating.BathroomRadiator", "Switch"),
+            ("System.SceneApp", "Execute"),
+            ("Security.Intercom.2N.Intercom2N", "SwitchOnFor"),
+        }
 
     def test_light_classes(self):
         for cls in [

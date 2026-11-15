@@ -17,6 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 if TYPE_CHECKING:
     from .ws_client import EvonWsClient
+    from .ws_control import WsControlMapping
 
 from .const import (
     DEFAULT_CONNECTION_POOL_SIZE,
@@ -633,7 +634,11 @@ class EvonApi:
     async def call_method(self, instance_id: str, method: str, params: list | None = None) -> dict[str, Any]:
         """Call a method on an instance.
 
-        Tries WebSocket first if available, falls back to HTTP.
+        Tries WebSocket first if available, falls back to HTTP. Non-idempotent
+        commands (``WsControlMapping.idempotent`` is False: radiator ``Switch``,
+        scene ``Execute``, door ``SwitchOnFor``) are sent at most once: HTTP is used
+        only when the WS frame provably never left; a sent but unconfirmed command
+        raises ``EvonApiError`` instead of being repeated.
         """
         _validate_instance_id(instance_id)
         _validate_method_name(method)
@@ -643,13 +648,19 @@ class EvonApi:
         if self._ws_client and self._ws_client.is_connected:
             ws_attempted = True
             _LOGGER.debug("Attempting WS control for %s.%s", instance_id, method)
+            once = self._non_idempotent_mapping(instance_id, method)
             # The controller answers a session's requests strictly in order and
             # executes them one at a time (a real light switch-off takes 0.1-1.3s,
             # a home-state activation ~7s), so a burst sent at once makes the last
             # requests wait for all the others and exceed the request timer. Keep
             # only a few in flight; the rest wait here for a slot (issue #26).
             async with self._ws_control_slots:
-                ws_ok = await self._try_ws_control(instance_id, method, params)
+                if once is not None:
+                    ws_ok = await self._send_once_over_ws(
+                        instance_id, once.method_name or method, once.get_value(params)
+                    )
+                else:
+                    ws_ok = await self._try_ws_control(instance_id, method, params)
             if ws_ok:
                 _LOGGER.debug("WS control succeeded for %s.%s", instance_id, method)
                 return {}
@@ -676,6 +687,48 @@ class EvonApi:
             )
 
         return result
+
+    def _non_idempotent_mapping(self, instance_id: str, method: str) -> WsControlMapping | None:
+        """Return the WS mapping of a command that must not be sent twice, else None."""
+        from .ws_control import get_ws_control_mapping
+
+        mapping = get_ws_control_mapping(self._instance_classes.get(instance_id, ""), method)
+        if mapping is None or mapping.idempotent or mapping.property_name:
+            return None
+        return mapping
+
+    async def _send_once_over_ws(self, instance_id: str, method: str, params: list | None) -> bool:
+        """Send a non-idempotent command over WS and wait for its confirmation.
+
+        Call with a ``_ws_control_slots`` slot held.
+
+        Returns:
+            True if the controller confirmed it; False if the frame provably never
+            left (no WS, socket closed before send, too many pending requests) — the
+            caller may then send it once over HTTP.
+
+        Raises:
+            EvonApiError: the frame was sent but not confirmed (timeout, connection
+                lost while waiting); it may still execute, so it must not be re-sent.
+        """
+        ws = self._ws_client  # re-read: may have been torn down while waiting for a slot
+        if ws is None or not ws.is_connected:
+            return False
+        try:
+            await ws.call_method_checked(instance_id, method, params or [])
+            return True
+        except (EvonWsTimeoutError, EvonWsConnectionLostError) as err:
+            raise EvonApiError(
+                f"{instance_id}.{method} was sent over WebSocket but not confirmed; not re-sending it over HTTP"
+            ) from err
+        except EvonWsError as err:
+            # Not connected / too many pending: the frame never left.
+            _LOGGER.debug("WS command %s.%s not sent (%s), using HTTP", instance_id, method, err)
+            return False
+        except Exception as err:  # noqa: BLE001 - lost while waiting: may have executed
+            raise EvonApiError(
+                f"{instance_id}.{method} over WebSocket failed after sending ({err!r}); not re-sending it over HTTP"
+            ) from err
 
     async def _try_ws_control(
         self,
@@ -843,22 +896,8 @@ class EvonApi:
         params = [str(seconds)]
         if self._ws_client and self._ws_client.is_connected and self._instance_classes.get(instance_id):
             async with self._ws_control_slots:
-                ws = self._ws_client  # re-read: may have been torn down while waiting
-                if ws and ws.is_connected:
-                    try:
-                        await ws.call_method_checked(instance_id, "SwitchOnFor", params)
-                        return
-                    except (EvonWsTimeoutError, EvonWsConnectionLostError) as err:
-                        raise EvonApiError(
-                            "Door command was sent over WebSocket but not confirmed; not re-sending it over HTTP"
-                        ) from err
-                    except EvonWsError as err:
-                        # Not connected / too many pending: the frame never left.
-                        _LOGGER.debug("WS door command not sent (%s), using HTTP", err)
-                    except Exception as err:  # noqa: BLE001 - lost while waiting: may have executed
-                        raise EvonApiError(
-                            f"Door command over WebSocket failed after sending ({err!r}); not re-sending it over HTTP"
-                        ) from err
+                if await self._send_once_over_ws(instance_id, "SwitchOnFor", params):
+                    return
         await self._request("POST", f"/instances/{instance_id}/SwitchOnFor", params)
 
     # Blind methods
