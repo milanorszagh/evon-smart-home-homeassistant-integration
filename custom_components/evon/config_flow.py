@@ -428,8 +428,13 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         listener yet, e.g. after an auth failure) schedule the reload here so the
         entry still retries with the confirmed credentials.
         """
+        # Read the listener state BEFORE updating: the listener task starts eagerly
+        # inside async_update_entry and its reload can unload the entry (removing
+        # the listener) before control returns here, which made this check
+        # schedule a second reload (SETUP-2).
+        has_listener = bool(entry.update_listeners)
         changed = self.hass.config_entries.async_update_entry(entry, data=data)
-        if not changed or not entry.update_listeners:
+        if not changed or not has_listener:
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
         return self.async_abort(reason=reason)
 

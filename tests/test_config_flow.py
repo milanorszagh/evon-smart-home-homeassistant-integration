@@ -913,3 +913,64 @@ async def test_entry_from_newer_version_is_refused_by_home_assistant(hass, mock_
 
     assert entry.state is ConfigEntryState.MIGRATION_ERROR
     mock_migrate.assert_not_called()
+
+
+@pytest.fixture
+def count_setups():
+    """Count calls of the integration's async_setup_entry (each reload is one setup)."""
+    import custom_components.evon as evon_init
+
+    calls: list[str] = []
+    original = evon_init.async_setup_entry
+
+    async def _counting(hass, entry):
+        calls.append(entry.entry_id)
+        return await original(hass, entry)
+
+    with patch.object(evon_init, "async_setup_entry", _counting):
+        yield calls
+
+
+async def _run_flow_on_entry(hass, entry, source, steps, api_mock=None):
+    from custom_components.evon.const import DOMAIN
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": source, "entry_id": entry.entry_id})
+    with patch("custom_components.evon.config_flow.EvonApi") as api_cls:
+        api_cls.return_value = api_mock or AsyncMock(test_connection=AsyncMock(return_value=True))
+        for step in steps:
+            result = await hass.config_entries.flow.async_configure(result["flow_id"], step)
+        await hass.async_block_till_done()
+    return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "steps", "reason"),
+    [
+        (
+            "reconfigure",
+            [{"connection_type": "local"}, {"host": TEST_HOST, "username": "newuser", "password": "newpass"}],
+            "reconfigure_successful",
+        ),
+        ("reauth", [{"username": "newuser", "password": "newpass"}], "reauth_successful"),
+        ("reauth", [{"username": TEST_USERNAME, "password": TEST_PASSWORD}], "reauth_successful"),
+    ],
+    ids=["reconfigure_changed", "reauth_changed", "reauth_unchanged"],
+)
+async def test_flow_on_loaded_entry_reloads_exactly_once(
+    hass, mock_config_entry_v2, mock_evon_api_class, count_setups, source, steps, reason
+):
+    """Reconfigure / reauth of a loaded entry must reload it exactly once (SETUP-2).
+
+    Each extra reload is another login, a full first poll and a WS reconnect.
+    """
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+    assert count_setups == [mock_config_entry_v2.entry_id]
+
+    result = await _run_flow_on_entry(hass, mock_config_entry_v2, source, steps)
+
+    assert result["type"] == "abort"
+    assert result["reason"] == reason
+    assert len(count_setups) == 2, f"expected one reload, got {len(count_setups) - 1}"
