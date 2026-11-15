@@ -267,7 +267,7 @@ class EvonApi:
         self._ws_client: EvonWsClient | None = None
         self._instance_classes: dict[str, str] = {}  # ID → ClassName cache
         self._blind_angles: dict[str, int] = {}  # ID → current Angle cache for WS control
-        self._blind_positions: dict[str, int] = {}  # ID → current Position cache for WS control
+        self._blind_positions: dict[str, int | None] = {}  # ID → current Position cache for WS control
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Get or create aiohttp session with proper SSL configuration."""
@@ -349,12 +349,13 @@ class EvonApi:
         """
         return self._blind_angles.get(instance_id)
 
-    def update_blind_position(self, instance_id: str, position: int) -> None:
+    def update_blind_position(self, instance_id: str, position: int | None) -> None:
         """Update cached blind position for WebSocket tilt control.
 
         Args:
             instance_id: The blind instance ID.
-            position: The current position (0-100, 0=open, 100=closed).
+            position: The current position (0-100, 0=open, 100=closed), or None
+                when unknown — then tilt commands fall back to HTTP (no cached value).
         """
         self._blind_positions[instance_id] = position
 

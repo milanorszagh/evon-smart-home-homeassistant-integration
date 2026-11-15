@@ -48,7 +48,8 @@ def process_blinds(
                 "id": instance_id,
                 "name": instance.get("Name"),
                 "room_name": get_room_name(instance.get("Group", "")),
-                "position": details.get("Position", 0),
+                # A missing Position is unknown (None), not "fully open"
+                "position": details.get("Position"),
                 "angle": details.get("Angle", 0),
                 "is_moving": details.get("IsMoving", False),
                 "is_group": class_name == EVON_CLASS_BLIND_GROUP,

@@ -423,6 +423,11 @@ coordinator/       # Integrates WebSocket with data updates
 | cameras | `Image`, `ImageRequest`, `Error` | `image_path` |
 | button_events | `IsOn` | `is_on` |
 
+A property missing from a poll's detail payload is stored as `None` (unknown) for measured
+values — climate `current_temperature` / `target_temperature`, blind `position`, meter
+`energy` / `feed_in_energy` — never as `0`. A missing `ModeSaved`/`MainState` defaults to the
+season's comfort value (`4` heating, `7` cooling).
+
 ### Constants
 
 ```python

@@ -2408,6 +2408,15 @@ class TestTryWsControl:
         assert result is True
         ws_api._ws_client.call_method.assert_called_once_with("SC1.Blind1", "MoveToPosition", [30, 60], False)
 
+    def test_unknown_blind_position_drops_the_cache(self, ws_api):
+        """COORD-16: an unknown position (None) must not keep a stale cached value
+        that MoveToPosition would send along with a tilt command."""
+        ws_api._blind_positions = {}
+        ws_api.update_blind_position("SC1.Blind1", 40)
+        assert ws_api.get_blind_position("SC1.Blind1") == 40
+        ws_api.update_blind_position("SC1.Blind1", None)
+        assert ws_api.get_blind_position("SC1.Blind1") is None
+
     @pytest.mark.asyncio
     async def test_blind_set_angle_no_cached_position_returns_false(self, ws_api):
         """SetAngle without cached position falls back to HTTP."""

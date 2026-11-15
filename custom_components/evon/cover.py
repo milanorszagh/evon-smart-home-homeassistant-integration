@@ -142,7 +142,7 @@ class EvonCover(EvonEntity, CoverEntity):
 
         # Initialize API caches for WebSocket control
         if data:
-            api.update_blind_position(instance_id, data.get("position", 0))
+            api.update_blind_position(instance_id, data.get("position"))
             api.update_blind_angle(instance_id, data.get("angle", 0))
 
     def _reset_optimistic_state(self) -> None:
@@ -171,7 +171,10 @@ class EvonCover(EvonEntity, CoverEntity):
         if data:
             # Evon: 0=open, 100=closed
             # Home Assistant: 0=closed, 100=open
-            return 100 - data.get("position", 0)
+            # A missing position is unknown (None); is_closed is then None too.
+            position = data.get("position")
+            if position is not None:
+                return 100 - position
         return None
 
     @property
@@ -232,7 +235,7 @@ class EvonCover(EvonEntity, CoverEntity):
         data = self._get_data()
         if data:
             # Evon native values (for debugging)
-            attrs["evon_position"] = data.get("position", 0)  # 0=open, 100=closed
+            attrs["evon_position"] = data.get("position")  # 0=open, 100=closed; None=unknown
             attrs["evon_angle"] = data.get("angle", 0)  # 0=open, 100=closed
         return attrs
 
@@ -550,8 +553,10 @@ class EvonCover(EvonEntity, CoverEntity):
 
         data = self._get_data()
         if data:
-            # Always update API caches for WebSocket control, even during quiesce
-            evon_position = data.get("position", 0)
+            # Always update API caches for WebSocket control, even during quiesce.
+            # An unknown position (None) clears the cache, so a tilt command falls
+            # back to HTTP instead of sending a stale position with MoveToPosition.
+            evon_position = data.get("position")
             evon_angle = data.get("angle", 0)
             self._api.update_blind_position(self._instance_id, evon_position)
             self._api.update_blind_angle(self._instance_id, evon_angle)
@@ -563,9 +568,12 @@ class EvonCover(EvonEntity, CoverEntity):
 
             if self._optimistic_position is not None:
                 # Convert Evon position to HA position for comparison
-                actual_position = 100 - data.get("position", 0)
-                # Allow small tolerance for rounding
-                if abs(actual_position - self._optimistic_position) <= OPTIMISTIC_STATE_TOLERANCE:
+                evon_reported = data.get("position")
+                # Allow small tolerance for rounding; an unknown position confirms nothing
+                if (
+                    evon_reported is not None
+                    and abs(100 - evon_reported - self._optimistic_position) <= OPTIMISTIC_STATE_TOLERANCE
+                ):
                     self._optimistic_position = None
                 else:
                     all_cleared = False

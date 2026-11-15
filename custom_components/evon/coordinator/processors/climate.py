@@ -10,6 +10,10 @@ from ...const import EVON_CLASS_CLIMATE, EVON_CLASS_CLIMATE_UNIVERSAL
 
 _LOGGER = logging.getLogger(__name__)
 
+# ModeSaved/MainState value of the comfort preset per season (see EVON_PRESET_* in const.py)
+EVON_MODE_COMFORT_HEATING = 4
+EVON_MODE_COMFORT_COOLING = 7
+
 
 def process_climates(
     instance_details: dict[str, dict[str, Any]],
@@ -71,8 +75,9 @@ def process_climates(
                 "id": instance_id,
                 "name": instance.get("Name"),
                 "room_name": get_room_name(instance.get("Group", "")),
-                "current_temperature": details.get("ActualTemperature", 0),
-                "target_temperature": details.get("SetTemperature", 0),
+                # Missing readings are unknown (None), not 0 °C
+                "current_temperature": details.get("ActualTemperature"),
+                "target_temperature": details.get("SetTemperature"),
                 "min_temp": min_temp,
                 "max_temp": max_temp,
                 "min_set_value_heat": details.get("MinSetValueHeat"),
@@ -82,8 +87,12 @@ def process_climates(
                 "comfort_temp": comfort_temp,
                 "eco_temp": eco_temp,
                 "protection_temp": protection_temp,
-                # ClimateControlUniversal uses ModeSaved, ClimateControl uses MainState
-                "mode_saved": details.get("ModeSaved", details.get("MainState", 4)),
+                # ClimateControlUniversal uses ModeSaved, ClimateControl uses MainState;
+                # without either, assume the comfort preset of the current season
+                "mode_saved": details.get(
+                    "ModeSaved",
+                    details.get("MainState", EVON_MODE_COMFORT_COOLING if season_mode else EVON_MODE_COMFORT_HEATING),
+                ),
                 "is_cooling": details.get("CoolingMode", False),
                 "cooling_enabled": not details.get("DisableCooling", True),
                 "is_on": details.get("IsOn", False),

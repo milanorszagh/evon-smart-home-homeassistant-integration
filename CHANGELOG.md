@@ -93,6 +93,10 @@ Check these before updating:
 - **Weather station sensors go unavailable when the station cannot be read for about
   10 minutes** instead of showing the last reading indefinitely; they come back with the next
   successful reading.
+- **Missing readings show "unknown" instead of made-up values.** A thermostat whose current
+  or target temperature was not reported showed 0 °C, and a blind without a reported
+  position showed "open"; both now show unknown. A thermostat without a reported preset
+  shows the comfort preset of the current season (cooling comfort in summer).
 - **Camera snapshot after the session expired.** The snapshot request followed the
   controller's redirect to its login page and showed that page's bytes as the image; it
   now logs in again and retries.

@@ -829,3 +829,40 @@ class TestClimatePresetComparisonClear:
         climate._handle_coordinator_update()
         assert climate._optimistic_preset is None
         assert climate.preset_mode == "eco"
+
+
+@pytest.mark.asyncio
+async def test_climate_missing_temperatures_are_unknown(hass, mock_config_entry_v2, mock_evon_api_class):
+    """COORD-16: a detail payload without ActualTemperature/SetTemperature shows
+    unknown temperatures (not 0 °C), and setting a temperature still works."""
+    import copy
+
+    from tests.conftest import MOCK_INSTANCE_DETAILS
+
+    details = copy.deepcopy(MOCK_INSTANCE_DETAILS)
+    del details["climate_1"]["ActualTemperature"]
+    del details["climate_1"]["SetTemperature"]
+    mock_evon_api_class.get_instance = AsyncMock(side_effect=lambda iid: copy.deepcopy(details.get(iid, {})))
+
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("climate.living_room_climate")
+    assert state.state != "unavailable"
+    assert state.attributes.get("current_temperature") is None
+    assert state.attributes.get("temperature") is None
+    assert state.attributes.get("preset_mode") == "comfort"
+    assert hass.states.get("sensor.living_room_climate_temperature").state == "unknown"
+
+    with patch("custom_components.evon.base_entity.async_call_later"):
+        await hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"entity_id": "climate.living_room_climate", "temperature": 21},
+            blocking=True,
+        )
+    coordinator = hass.data["evon"][mock_config_entry_v2.entry_id]["coordinator"]
+    coordinator.async_update_listeners()  # report still has no SetTemperature
+    await hass.async_block_till_done()
+    assert hass.states.get("climate.living_room_climate").attributes.get("temperature") == 21

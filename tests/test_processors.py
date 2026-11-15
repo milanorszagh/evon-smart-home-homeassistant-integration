@@ -1477,7 +1477,8 @@ class TestProcessorEdgeCases:
         instances = [{"ID": "B1", "ClassName": "SmartCOM.Blind.Blind", "Name": "Blind 1", "Group": "g1"}]
         result = process_blinds({"B1": {}}, instances, self._get_room_name)
         assert len(result) == 1
-        assert result[0]["position"] == 0
+        # COORD-16: a missing Position is unknown, not "fully open" (0)
+        assert result[0]["position"] is None
         assert result[0]["angle"] == 0
         assert result[0]["is_moving"] is False
         assert result[0]["is_group"] is False
@@ -1635,6 +1636,24 @@ class TestProcessorEdgeCases:
         details = {"ModeSaved": 7, "MainState": 3}
         result = process_climates({"C1": details}, instances, self._get_room_name, False)
         assert result[0]["mode_saved"] == 7
+
+    def test_climate_missing_temperatures_are_unknown(self):
+        """COORD-16: missing ActualTemperature/SetTemperature are None (unknown), not 0 °C."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        for season in (False, True):
+            result = process_climates({"C1": {}}, instances, self._get_room_name, season)
+            assert result[0]["current_temperature"] is None
+            assert result[0]["target_temperature"] is None
+
+    def test_climate_mode_saved_default_follows_season(self):
+        """COORD-16: without ModeSaved/MainState the default is comfort of the season."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        assert process_climates({"C1": {}}, instances, self._get_room_name, False)[0]["mode_saved"] == 4
+        assert process_climates({"C1": {}}, instances, self._get_room_name, True)[0]["mode_saved"] == 7
 
     def test_climate_heating_min_max_includes_protection(self):
         """Heating mode min_temp considers protection_temp."""

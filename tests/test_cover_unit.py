@@ -134,10 +134,21 @@ class TestCoverPositionConversion:
         cover = _make_cover(None)
         assert cover.current_cover_position is None
 
-    def test_position_default_when_key_missing(self):
+    def test_position_unknown_when_key_missing(self):
+        # COORD-16: a missing position is unknown, not "fully open"
         cover = _make_cover({"angle": 0})
-        # Default position is 0, so HA position = 100 - 0 = 100
-        assert cover.current_cover_position == 100
+        assert cover.current_cover_position is None
+
+    def test_position_unknown_when_none(self):
+        cover = _make_cover({"position": None, "angle": 0})
+        assert cover.current_cover_position is None
+        assert cover.is_closed is None
+        assert cover.extra_state_attributes["evon_position"] is None
+
+    def test_init_with_unknown_position_does_not_cache_it(self):
+        cover = _make_cover({"position": None, "angle": 10})
+        cover._api.update_blind_position.assert_called_once_with("blind_1", None)
+        cover._api.update_blind_angle.assert_called_once_with("blind_1", 10)
 
 
 # ---------------------------------------------------------------------------
@@ -313,6 +324,17 @@ class TestCoverHandleCoordinatorUpdate:
         coordinator.get_entity_data.return_value = update_data
         cover._handle_coordinator_update()
         return cover
+
+    def test_unknown_position_does_not_confirm_optimistic_position(self):
+        """COORD-16: position None neither raises nor confirms; the cache is dropped."""
+        ts = time.monotonic() - 60
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": ts},
+            {"position": None, "angle": 0, "is_moving": False},
+        )
+        assert cover._optimistic_position == 50
+        cover._api.update_blind_position.assert_called_with("blind_1", None)
 
     def test_unconfirmed_value_inside_quiesce_suppresses_write(self):
         """A fresh timestamp (inside the 5 s quiesce) with a mismatching report keeps
