@@ -1070,16 +1070,9 @@ async def async_remove_config_entry_device(
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of a config entry.
 
-    This is called when the user removes the integration completely.
-    Clean up any remaining devices and entities.
+    This is called when the user removes the integration completely. Home
+    Assistant itself clears the entry's devices and entities.
     """
-    # Clean up devices associated with this config entry
-    device_registry = dr.async_get(hass)
-    devices_to_remove = [device.id for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id)]
-    for device_id in devices_to_remove:
-        device_registry.async_remove_device(device_id)
-        _LOGGER.debug("Removed device %s for config entry %s", device_id, entry.entry_id)
-
     # Clean up any repair issues for this entry. Issues created since 1.25.0 carry
     # config_entry_id and HA deletes them itself; this also covers issues an older
     # version created without it.
@@ -1087,8 +1080,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_RELAY_MIGRATED}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_CONNECTION_FAILED}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_WEBSOCKET_DISCONNECTED}_{entry.entry_id}")
-
-    _LOGGER.info("Cleaned up %d devices for removed config entry", len(devices_to_remove))
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
