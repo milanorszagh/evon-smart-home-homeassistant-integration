@@ -108,6 +108,9 @@ Check these before updating:
 
 ### Fixed
 
+- **WebSocket status and latency sensors are named again.** Both showed only the device name
+  ("Evon Smart Home"); they are now "WebSocket Status" and "WebSocket Latency" (translated).
+  Entity IDs do not change.
 - **Entities go unavailable when the Evon system stays offline.** After about 10 minutes
   without a successful update (and no live WebSocket connection) all Evon entities show
   "unavailable" instead of their last values, which looked live indefinitely. They come back

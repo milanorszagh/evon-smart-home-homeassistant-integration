@@ -675,6 +675,9 @@ class EvonWebSocketStatusSensor(CoordinatorEntity[EvonDataUpdateCoordinator], Se
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:websocket"
+    # Name = device name + translated "WebSocket Status"; without it HA showed only
+    # the device name ("Evon Smart Home")
+    _attr_has_entity_name = True
     _attr_translation_key = "websocket_status"
     # Enum so the three states are translated (entity.sensor.websocket_status.state)
     _attr_device_class = SensorDeviceClass.ENUM
@@ -766,6 +769,7 @@ class EvonWebSocketLatencySensor(CoordinatorEntity[EvonDataUpdateCoordinator], S
     _attr_native_unit_of_measurement = "ms"
     _attr_suggested_display_precision = 1
     _attr_icon = "mdi:timer-outline"
+    _attr_has_entity_name = True
     _attr_translation_key = "websocket_latency"
 
     def __init__(

@@ -1263,7 +1263,7 @@ Test files:
 - `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, same `{placeholder}` names in every string; source checks that entity names use `translation_key` and every raised `translation_key` exists in `exceptions` with matching placeholders; no HA dependency)
 - `tests-mcp/` - MCP server tests (`api-client`, `api-relogin`, `helpers`, `index`, `registry`, `stdio`, `tools`, `ws-client` `.test.js`; `helpers.test.js` covers instance-ID validation and the device-class check of the control tools; `api-relogin.test.js` drives the re-login after `302 → /login` / 401 against a real loopback HTTP server; `tools.test.js` runs every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and the TS/Python method-map parity); `stdio.test.js` pins the dotenv-quiet fix (no `injecting env` line on stdout). `card.test.js` tests the Lovelace card JS in a `node:vm` context with DOM stand-ins
 
-Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1966 Python + 92 Node tests at the 1.25.0 review, 2026-11-15); CI enforces `--cov-fail-under=76`.
+Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1967 Python + 92 Node tests at the 1.25.0 review, 2026-11-15); CI enforces `--cov-fail-under=76`.
 
 Coverage reports are uploaded to [Codecov](https://codecov.io/gh/milanorszagh/evon-smart-home-homeassistant-integration) on every CI run.
 

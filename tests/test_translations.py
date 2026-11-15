@@ -222,6 +222,44 @@ def test_entity_translation_keys_exist(platform):
         assert "name" in STRINGS["entity"][platform].get(key, {}), f"{platform}.py:{lineno}: entity.{platform}.{key}"
 
 
+def _entity_classes() -> dict[str, tuple[list[str], set[str]]]:
+    """Map every class in the component to (base names, class-level _attr_* names set to True or a key)."""
+    classes = {}
+    for tree in _SOURCES.values():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bases = [ast.unparse(b).split("[")[0].rsplit(".", 1)[-1] for b in node.bases]
+            attrs = {
+                target.id
+                for stmt in node.body
+                if isinstance(stmt, ast.Assign)
+                and not (isinstance(stmt.value, ast.Constant) and stmt.value.value is False)
+                for target in stmt.targets
+                if isinstance(target, ast.Name)
+            }
+            classes[node.name] = (bases, attrs)
+    return classes
+
+
+def test_translated_entities_use_has_entity_name():
+    """A translation_key only names the entity with has_entity_name=True.
+
+    The WebSocket status/latency sensors set a translation_key but not the flag, so HA
+    showed only the device name ("Evon Smart Home") for both.
+    """
+    classes = _entity_classes()
+
+    def has_flag(name: str) -> bool:
+        bases, attrs = classes.get(name, ([], set()))
+        return "_attr_has_entity_name" in attrs or any(has_flag(base) for base in bases)
+
+    offenders = [
+        name for name, (_, attrs) in classes.items() if "_attr_translation_key" in attrs and not has_flag(name)
+    ]
+    assert not offenders, f"translation_key without has_entity_name: {offenders}"
+
+
 def test_smart_meter_and_air_quality_sensors_are_translated():
     """The 13 smart-meter/air-quality sensors used to carry English names (I18N-1)."""
     keys = {key for _, key in _entity_translation_keys("sensor")}
