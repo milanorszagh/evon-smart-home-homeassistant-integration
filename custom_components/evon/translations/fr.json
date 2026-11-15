@@ -255,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Jours depuis la pluie"
+      },
+      "power": {
+        "name": "Puissance"
+      },
+      "energy": {
+        "name": "Énergie totale"
+      },
+      "energy_24h": {
+        "name": "Énergie (24 h glissantes)"
+      },
+      "voltage_l1": {
+        "name": "Tension L1"
+      },
+      "voltage_l2": {
+        "name": "Tension L2"
+      },
+      "voltage_l3": {
+        "name": "Tension L3"
+      },
+      "current_l1": {
+        "name": "Courant L1"
+      },
+      "current_l2": {
+        "name": "Courant L2"
+      },
+      "current_l3": {
+        "name": "Courant L3"
+      },
+      "frequency": {
+        "name": "Fréquence"
+      },
+      "feed_in_energy": {
+        "name": "Énergie injectée totale"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Humidité"
       }
     },
     "select": {
@@ -274,6 +313,16 @@
           "work": "Travail"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Instantané {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "Instantanés de {door}"
     }
   },
   "selector": {

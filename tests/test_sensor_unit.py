@@ -209,6 +209,20 @@ class TestSmartMeterDescriptions:
         keys = [d.key for d in SMART_METER_SENSORS]
         assert len(keys) == len(set(keys))
 
+    def test_names_are_translated_and_unique_ids_unchanged(self):
+        """Names come from strings.json (I18N-1); the unique_id is still built from
+        the description key, so existing entity IDs do not change."""
+        from custom_components.evon.sensor import AIR_QUALITY_SENSORS, SMART_METER_SENSORS
+
+        for desc in (*SMART_METER_SENSORS, *AIR_QUALITY_SENSORS):
+            assert desc.translation_key == desc.key
+            assert getattr(desc, "name", None) is None, f"{desc.key} has a hard-coded name"
+
+        meter = _make_smart_meter_sensor(description=SMART_METER_SENSORS[0])
+        assert meter._attr_unique_id == "evon_meter_power_meter_1"
+        aq = _make_air_quality_sensor(description=AIR_QUALITY_SENSORS[0])
+        assert aq._attr_unique_id == "evon_co2_aq_1"
+
     def test_power_extracts_power(self):
         from custom_components.evon.sensor import SMART_METER_SENSORS
 

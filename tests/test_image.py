@@ -65,12 +65,15 @@ class TestEvonDoorbellSnapshot:
     def test_name_1_indexed(self):
         coord = _make_coordinator(doors=[SAMPLE_DOOR])
         snap = EvonDoorbellSnapshot(coord, "Security.Door1", "Front Door", 0, _make_entry())
-        assert snap.name == "Snapshot 1"
+        # Name comes from strings.json entity.image.snapshot ("Snapshot {index}", I18N-2)
+        assert snap.translation_key == "snapshot"
+        assert snap.translation_placeholders == {"index": "1"}
 
     def test_name_index_9(self):
         coord = _make_coordinator(doors=[SAMPLE_DOOR])
         snap = EvonDoorbellSnapshot(coord, "Security.Door1", "Front Door", 9, _make_entry())
-        assert snap.name == "Snapshot 10"
+        assert snap.translation_key == "snapshot"
+        assert snap.translation_placeholders == {"index": "10"}
 
     def test_available_when_snapshot_exists(self):
         coord = _make_coordinator(doors=[SAMPLE_DOOR])
@@ -220,6 +223,10 @@ class TestEvonDoorbellSnapshot:
         # deprecates the `via_device` identifier tuple).
         assert info["via_device_id"] == "hub-device-registry-id"
         assert "via_device" not in info
+        # Device name is translated: device.door_snapshots = "{door} Snapshots" (I18N-2)
+        assert info.translation_key == "door_snapshots"
+        assert info.translation_placeholders == {"door": "Front Door"}
+        assert "name" not in info
 
     def test_device_info_omits_via_device_id_when_hub_unknown(self):
         coord = _make_coordinator(doors=[SAMPLE_DOOR])
@@ -249,6 +256,8 @@ async def test_image_setup(hass, mock_config_entry_v2, mock_evon_api_class):
     # First snapshot entity should exist
     state = hass.states.get("image.front_door_snapshots_snapshot_1")
     assert state is not None
+    # Translated device name + entity name (I18N-2) resolve to the old English names.
+    assert state.attributes["friendly_name"] == "Front Door Snapshots Snapshot 1"
 
 
 @requires_ha_test_framework

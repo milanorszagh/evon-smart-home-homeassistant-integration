@@ -255,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dni od dežja"
+      },
+      "power": {
+        "name": "Moč"
+      },
+      "energy": {
+        "name": "Skupna energija"
+      },
+      "energy_24h": {
+        "name": "Energija (drsečih 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napetost L1"
+      },
+      "voltage_l2": {
+        "name": "Napetost L2"
+      },
+      "voltage_l3": {
+        "name": "Napetost L3"
+      },
+      "current_l1": {
+        "name": "Tok L1"
+      },
+      "current_l2": {
+        "name": "Tok L2"
+      },
+      "current_l3": {
+        "name": "Tok L3"
+      },
+      "frequency": {
+        "name": "Frekvenca"
+      },
+      "feed_in_energy": {
+        "name": "Skupna oddana energija"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Vlažnost"
       }
     },
     "select": {
@@ -274,6 +313,16 @@
           "work": "Delo"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Posnetek {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – posnetki"
     }
   },
   "selector": {

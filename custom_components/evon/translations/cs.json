@@ -255,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dny od deště"
+      },
+      "power": {
+        "name": "Výkon"
+      },
+      "energy": {
+        "name": "Energie celkem"
+      },
+      "energy_24h": {
+        "name": "Energie (klouzavých 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napětí L1"
+      },
+      "voltage_l2": {
+        "name": "Napětí L2"
+      },
+      "voltage_l3": {
+        "name": "Napětí L3"
+      },
+      "current_l1": {
+        "name": "Proud L1"
+      },
+      "current_l2": {
+        "name": "Proud L2"
+      },
+      "current_l3": {
+        "name": "Proud L3"
+      },
+      "frequency": {
+        "name": "Frekvence"
+      },
+      "feed_in_energy": {
+        "name": "Energie dodaná do sítě celkem"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Vlhkost"
       }
     },
     "select": {
@@ -274,6 +313,16 @@
           "work": "Práce"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Snímek {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – snímky"
     }
   },
   "selector": {

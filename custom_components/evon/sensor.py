@@ -56,7 +56,7 @@ class EvonSensorEntityDescription(SensorEntityDescription):
 SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     EvonSensorEntityDescription(
         key="power",
-        name="Power",
+        translation_key="power",
         device_class=SensorDeviceClass.POWER,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfPower.WATT,
@@ -65,7 +65,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="energy",
-        name="Energy Total",
+        translation_key="energy",
         device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
@@ -78,7 +78,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     # No device_class - ENERGY requires total/total_increasing state_class.
     EvonSensorEntityDescription(
         key="energy_24h",
-        name="Energy (24h Rolling)",
+        translation_key="energy_24h",
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         suggested_display_precision=1,
@@ -86,7 +86,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="voltage_l1",
-        name="Voltage L1",
+        translation_key="voltage_l1",
         device_class=SensorDeviceClass.VOLTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
@@ -96,7 +96,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="voltage_l2",
-        name="Voltage L2",
+        translation_key="voltage_l2",
         device_class=SensorDeviceClass.VOLTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
@@ -106,7 +106,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="voltage_l3",
-        name="Voltage L3",
+        translation_key="voltage_l3",
         device_class=SensorDeviceClass.VOLTAGE,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricPotential.VOLT,
@@ -116,7 +116,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="current_l1",
-        name="Current L1",
+        translation_key="current_l1",
         device_class=SensorDeviceClass.CURRENT,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
@@ -126,7 +126,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="current_l2",
-        name="Current L2",
+        translation_key="current_l2",
         device_class=SensorDeviceClass.CURRENT,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
@@ -136,7 +136,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="current_l3",
-        name="Current L3",
+        translation_key="current_l3",
         device_class=SensorDeviceClass.CURRENT,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
@@ -146,7 +146,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="frequency",
-        name="Frequency",
+        translation_key="frequency",
         device_class=SensorDeviceClass.FREQUENCY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfFrequency.HERTZ,
@@ -156,7 +156,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="feed_in_energy",
-        name="Feed-in Energy Total",
+        translation_key="feed_in_energy",
         device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.TOTAL_INCREASING,
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
@@ -171,7 +171,7 @@ SMART_METER_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
 AIR_QUALITY_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     EvonSensorEntityDescription(
         key="co2",
-        name="CO2",
+        translation_key="co2",
         device_class=SensorDeviceClass.CO2,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfRatio.PARTS_PER_MILLION,
@@ -179,7 +179,7 @@ AIR_QUALITY_SENSORS: tuple[EvonSensorEntityDescription, ...] = (
     ),
     EvonSensorEntityDescription(
         key="humidity",
-        name="Humidity",
+        translation_key="humidity",
         device_class=SensorDeviceClass.HUMIDITY,
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=PERCENTAGE,

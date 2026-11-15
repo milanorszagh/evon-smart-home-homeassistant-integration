@@ -255,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dni od deszczu"
+      },
+      "power": {
+        "name": "Moc"
+      },
+      "energy": {
+        "name": "Energia łącznie"
+      },
+      "energy_24h": {
+        "name": "Energia (kroczące 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napięcie L1"
+      },
+      "voltage_l2": {
+        "name": "Napięcie L2"
+      },
+      "voltage_l3": {
+        "name": "Napięcie L3"
+      },
+      "current_l1": {
+        "name": "Prąd L1"
+      },
+      "current_l2": {
+        "name": "Prąd L2"
+      },
+      "current_l3": {
+        "name": "Prąd L3"
+      },
+      "frequency": {
+        "name": "Częstotliwość"
+      },
+      "feed_in_energy": {
+        "name": "Energia oddana łącznie"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Wilgotność"
       }
     },
     "select": {
@@ -274,6 +313,16 @@
           "work": "Praca"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Migawka {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – migawki"
     }
   },
   "selector": {
