@@ -180,8 +180,11 @@ class TestServicesRaiseWhenNothingSucceeded:
         other_api, _ = _add_fake_entry(hass, "second_entry")
         getattr(other_api, api_method).side_effect = Exception("relay down")
 
-        with pytest.raises(HomeAssistantError, match="relay down|controller unreachable"):
+        with pytest.raises(HomeAssistantError, match="relay down|controller unreachable") as exc_info:
             await hass.services.async_call(DOMAIN, service, {}, blocking=True)
+        # Translated (I18N-4): the raw error is the {error} placeholder.
+        assert exc_info.value.translation_key == "service_failed"
+        assert exc_info.value.translation_placeholders["error"] in ("relay down", "controller unreachable")
 
         # Every entry was still attempted.
         getattr(other_api, api_method).assert_awaited_once_with()

@@ -117,10 +117,15 @@ def test_every_language_uses_the_same_placeholders(lang):
     assert not mismatches, f"{lang}: placeholder mismatch (strings.json, {lang}) {mismatches}"
 
 
-# --- Python sources ↔ strings.json (I18N-1, I18N-2) -----------------------
+# --- Python sources ↔ strings.json (I18N-1, I18N-2, I18N-4) -----------------------
 
 _SOURCES = {path.name: ast.parse(path.read_text(encoding="utf-8")) for path in COMPONENT_DIR.glob("*.py")}
 _ENTITY_PLATFORMS = ("binary_sensor", "button", "event", "image", "select", "sensor", "switch")
+# Internal safety checks that never reach a user in normal operation.
+_ALLOWED_PLAIN_MESSAGES = {
+    "Recording path escapes media directory",
+    "Frames path escapes media directory",
+}
 
 
 def _call_name(call: ast.Call) -> str:
@@ -136,6 +141,61 @@ def _call_name(call: ast.Call) -> str:
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
     return next((kw.value for kw in call.keywords if kw.arg == name), None)
+
+
+def _exception_calls() -> list[tuple[str, ast.Call]]:
+    found = []
+    for filename, tree in _SOURCES.items():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _keyword(node, "translation_domain") is not None:
+                name = _call_name(node)
+                if name.endswith("Error") or name == "type(err)":
+                    found.append((filename, node))
+    return found
+
+
+def test_translated_exceptions_exist_with_matching_placeholders():
+    """Every translated exception key the integration raises is in strings.json,
+    with exactly the placeholders the raise site passes (I18N-4)."""
+    calls = _exception_calls()
+    assert len(calls) >= 11, "expected the translated raise sites to be found"
+    messages = STRINGS["exceptions"]
+    for filename, call in calls:
+        key_node = _keyword(call, "translation_key")
+        assert isinstance(key_node, ast.Constant), f"{filename}:{call.lineno}: translation_key must be a literal"
+        key = key_node.value
+        assert key in messages, f"{filename}:{call.lineno}: exceptions.{key} missing in strings.json"
+        placeholders_node = _keyword(call, "translation_placeholders")
+        passed = (
+            {k.value for k in placeholders_node.keys if isinstance(k, ast.Constant)}
+            if isinstance(placeholders_node, ast.Dict)
+            else set()
+        )
+        assert passed == set(_PLACEHOLDER.findall(messages[key]["message"])), f"{filename}:{call.lineno}: {key}"
+
+
+def test_every_exception_string_is_used():
+    used = {_keyword(call, "translation_key").value for _, call in _exception_calls()}
+    assert set(STRINGS["exceptions"]) == used
+
+
+def test_no_plain_english_user_facing_errors():
+    """HomeAssistantError/ServiceValidationError reach the UI: they must use a
+    translation key, not a hard-coded English message (I18N-4)."""
+    offenders = []
+    for filename, tree in _SOURCES.items():
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)):
+                continue
+            if _call_name(node.exc) not in ("HomeAssistantError", "ServiceValidationError"):
+                continue
+            if not node.exc.args:
+                continue
+            first = node.exc.args[0]
+            if isinstance(first, ast.Constant) and first.value in _ALLOWED_PLAIN_MESSAGES:
+                continue
+            offenders.append(f"{filename}:{node.lineno}")
+    assert not offenders, offenders
 
 
 def _entity_translation_keys(platform: str) -> list[tuple[int, str]]:

@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Nepodařilo se ovládat {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Volání služby selhalo: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} není kamera Evon"
+    },
+    "camera_not_found": {
+      "message": "Entita kamery pro přepínač nahrávání {entity_id} nebyla nalezena"
+    },
+    "scene_failed": {
+      "message": "Nepodařilo se spustit scénu {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Nepodařilo se identifikovat světlo {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Nepodařilo se otevřít dveře {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiátor {name}: zapnutí ještě nebylo potvrzeno, zkuste jej za několik sekund vypnout znovu"
+    },
+    "recording_low_disk": {
+      "message": "Nedostatek volného místa na disku pro nahrávání (potřeba {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Nahrávání selhalo: balíčky PyAV/Pillow nejsou v tomto prostředí Home Assistant dostupné. Běžně jsou součástí HA Core; nainstalujte je příkazem 'pip install PyAV Pillow' v prostředí Pythonu HA."
+    },
+    "recording_no_frames": {
+      "message": "Pro nahrávání nebyly nalezeny žádné platné snímky"
+    }
   }
 }

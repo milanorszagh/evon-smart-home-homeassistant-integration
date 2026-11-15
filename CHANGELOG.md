@@ -99,6 +99,12 @@ Check these before updating:
 - **`camera.turn_on` / `camera.turn_off` are no longer offered for the Evon camera.** They
   changed nothing (turning the camera "off" did not stop the pictures), so the on/off switch
   is gone from the camera.
+- **More of the integration is translated.** The smart-meter and air-quality sensors (power,
+  energy, voltage, current, frequency, feed-in, CO2, humidity), the doorbell snapshot images
+  and their device, and the error messages shown when an Evon command or action fails are now
+  shown in your Home Assistant language (all 10 supported languages). Entity IDs do not
+  change; entities you renamed yourself keep your name. Raw error details from the Evon
+  system stay in English inside the translated message.
 
 ### Fixed
 

@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Upravljanje naprave {name} ni uspelo: {error}"
+    },
+    "service_failed": {
+      "message": "Klic storitve ni uspel: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} ni kamera Evon"
+    },
+    "camera_not_found": {
+      "message": "Entiteta kamere za stikalo snemanja {entity_id} ni bila najdena"
+    },
+    "scene_failed": {
+      "message": "Izvajanje scene {name} ni uspelo: {error}"
+    },
+    "identify_failed": {
+      "message": "Identifikacija luči {name} ni uspela: {error}"
+    },
+    "open_door_failed": {
+      "message": "Odpiranje vrat {name} ni uspelo: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiator {name}: vklop še ni potrjen, poskusite ga čez nekaj sekund znova izklopiti"
+    },
+    "recording_low_disk": {
+      "message": "Za snemanje ni dovolj prostega prostora na disku (potrebno {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Snemanje ni uspelo: paketa PyAV/Pillow v tem okolju Home Assistant nista na voljo. Običajno sta del HA Core; namestite ju z ukazom 'pip install PyAV Pillow' v okolju Python HA."
+    },
+    "recording_no_frames": {
+      "message": "Za snemanje ni bilo najdenih veljavnih sličic"
+    }
   }
 }

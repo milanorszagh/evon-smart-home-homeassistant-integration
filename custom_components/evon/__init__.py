@@ -129,9 +129,18 @@ class _ServiceOutcome:
         self.last_error = err
 
     def raise_if_nothing_succeeded(self) -> None:
-        """Raise HomeAssistantError when every attempted call failed."""
+        """Raise HomeAssistantError when every attempted call failed.
+
+        The message is translated (I18N-4); the English service display name is kept
+        out of it (HA already shows which action failed) and only logged.
+        """
         if self.failed and not self.succeeded:
-            raise HomeAssistantError(f"{self.service_name} failed: {self.last_error}")
+            _LOGGER.debug("%s: every attempted call failed", self.service_name)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="service_failed",
+                translation_placeholders={"error": str(self.last_error)},
+            )
 
 
 def _apply_debug_logging(entry: ConfigEntry) -> None:
@@ -242,7 +251,11 @@ def _get_camera_entity_or_raise(hass: HomeAssistant, entity_id: str) -> Any:
     """Return the Evon camera for a recording service, or fail the call (SETUP-7)."""
     camera = _find_camera_entity(hass, entity_id)
     if camera is None:
-        raise ServiceValidationError(f"{entity_id} is not an Evon camera")
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="not_evon_camera",
+            translation_placeholders={"entity_id": entity_id},
+        )
     return camera
 
 

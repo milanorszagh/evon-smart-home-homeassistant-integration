@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Failed to control {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Service call failed: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} is not an Evon camera"
+    },
+    "camera_not_found": {
+      "message": "Camera entity not found for recording switch {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Failed to execute scene {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Failed to identify light {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Failed to open door {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiator {name}: turn-on not confirmed yet, try turning it off again in a few seconds"
+    },
+    "recording_low_disk": {
+      "message": "Not enough free disk space to record (need {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Recording failed: the PyAV/Pillow packages are not available in this Home Assistant environment. They normally ship with HA Core; install them with 'pip install PyAV Pillow' in the HA Python environment."
+    },
+    "recording_no_frames": {
+      "message": "No valid frames found for recording"
+    }
   }
 }

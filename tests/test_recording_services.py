@@ -248,13 +248,15 @@ class TestRecordingServicesIntegration:
         # Set up a state but no camera object in cameras dict
         hass.states.async_set("camera.nonexistent", "idle")
 
-        with pytest.raises(ServiceValidationError, match=r"camera\.nonexistent"):
+        with pytest.raises(ServiceValidationError, match=r"camera\.nonexistent") as exc_info:
             await hass.services.async_call(
                 DOMAIN,
                 "start_recording",
                 {"entity_id": "camera.nonexistent"},
                 blocking=True,
             )
+        assert exc_info.value.translation_key == "not_evon_camera"
+        assert exc_info.value.translation_placeholders == {"entity_id": "camera.nonexistent"}
 
     @pytest.mark.asyncio
     async def test_start_recording_unknown_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):

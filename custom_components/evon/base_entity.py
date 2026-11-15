@@ -12,7 +12,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import EvonApi
+from .api import EvonApi, EvonApiError
 from .const import DOMAIN, OPTIMISTIC_STATE_TIMEOUT, POST_COMMAND_QUIESCE_PERIOD
 from .coordinator import EvonDataUpdateCoordinator
 
@@ -175,6 +175,19 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
         self._reset_optimistic_state()
         self._optimistic_state_set_at = None
         self.async_write_ha_state()
+
+    def _command_error(self, err: EvonApiError) -> EvonApiError:
+        """Return a translated error for a failed command on this entity (I18N-4).
+
+        Raise it ``from err``. The class of ``err`` is kept, so ``except EvonApiError``
+        (and subclass) handlers still match; the raw API error stays untranslated
+        inside the translated sentence via the ``{error}`` placeholder.
+        """
+        return type(err)(
+            translation_domain=DOMAIN,
+            translation_key="command_failed",
+            translation_placeholders={"name": self._device_name, "error": str(err)},
+        )
 
     def _set_optimistic_timestamp(self) -> None:
         """Record when optimistic state was set."""

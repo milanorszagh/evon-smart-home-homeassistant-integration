@@ -550,8 +550,10 @@ class TestRadiatorTurnOffWhileTurnOnPending:
         radiator = _make_radiator(is_on=False)
         with patch("custom_components.evon.base_entity.async_call_later"):
             await radiator.async_turn_on()
-            with pytest.raises(HomeAssistantError, match="not confirmed"):
+            with pytest.raises(HomeAssistantError) as exc_info:
                 await radiator.async_turn_off()
+        assert exc_info.value.translation_key == "radiator_turn_on_unconfirmed"
+        assert set(exc_info.value.translation_placeholders) == {"name"}
 
         radiator._api.turn_off_bathroom_radiator.assert_not_called()
 
@@ -700,8 +702,10 @@ class TestCameraRecordingSwitch:
 
         switch = _make_recording_switch(options={}, camera=None)
 
-        with pytest.raises(HomeAssistantError, match="Camera entity not found"):
+        with pytest.raises(HomeAssistantError) as exc_info:
             await getattr(switch, method)()
+        assert exc_info.value.translation_key == "camera_not_found"
+        assert set(exc_info.value.translation_placeholders) == {"entity_id"}
 
 
 class TestRadiatorTurnOffErrorRechecks:

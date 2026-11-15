@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Nie udało się wykonać polecenia dla {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Wywołanie usługi nie powiodło się: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} nie jest kamerą Evon"
+    },
+    "camera_not_found": {
+      "message": "Nie znaleziono encji kamery dla przełącznika nagrywania {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Nie udało się uruchomić sceny {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Nie udało się zidentyfikować światła {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Nie udało się otworzyć drzwi {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Grzejnik {name}: włączenie nie zostało jeszcze potwierdzone, spróbuj go wyłączyć ponownie za kilka sekund"
+    },
+    "recording_low_disk": {
+      "message": "Za mało wolnego miejsca na dysku do nagrywania (wymagane {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Nagrywanie nie powiodło się: pakiety PyAV/Pillow nie są dostępne w tym środowisku Home Assistant. Zwykle są dostarczane z HA Core; zainstaluj je poleceniem 'pip install PyAV Pillow' w środowisku Pythona HA."
+    },
+    "recording_no_frames": {
+      "message": "Nie znaleziono prawidłowych klatek do nagrania"
+    }
   }
 }

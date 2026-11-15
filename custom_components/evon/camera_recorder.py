@@ -139,7 +139,9 @@ class EvonCameraRecorder:
                 free_bytes // 1_048_576,
             )
             raise HomeAssistantError(
-                f"Not enough free disk space to record (need {MIN_RECORDING_FREE_DISK_BYTES // 1_048_576} MB)"
+                translation_domain=DOMAIN,
+                translation_key="recording_low_disk",
+                translation_placeholders={"required_mb": str(MIN_RECORDING_FREE_DISK_BYTES // 1_048_576)},
             )
 
         # Encoding happens only at the end; without PyAV/Pillow the whole recording
@@ -151,7 +153,7 @@ class EvonCameraRecorder:
             raise
         if not libraries_ok:
             self._state = RecordingState.IDLE
-            raise HomeAssistantError(_MISSING_LIBRARIES_MESSAGE)
+            raise _missing_libraries_error()
 
         if self._stop_requested:
             _LOGGER.debug("Recording for %s was stopped before it started", self._camera.entity_id)
@@ -393,7 +395,7 @@ class EvonCameraRecorder:
             from PIL import Image
         except ImportError as err:
             _LOGGER.error("Camera recording requires PyAV and Pillow packages. Install with: pip install PyAV Pillow")
-            raise HomeAssistantError(_MISSING_LIBRARIES_MESSAGE) from err
+            raise _missing_libraries_error() from err
 
         mp4_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -407,7 +409,10 @@ class EvonCameraRecorder:
             except Exception:
                 continue
         if width <= 0 or height <= 0:
-            raise HomeAssistantError("No valid frames found for recording")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="recording_no_frames",
+            )
 
         # Calculate actual FPS from frame timestamps
         if len(self._frames) >= 2:
@@ -553,11 +558,12 @@ class EvonCameraRecorder:
         return attrs
 
 
-_MISSING_LIBRARIES_MESSAGE = (
-    "Recording failed: the PyAV/Pillow packages are not available in this "
-    "Home Assistant environment. They normally ship with HA Core; install "
-    "them with 'pip install PyAV Pillow' in the HA Python environment."
-)
+def _missing_libraries_error() -> HomeAssistantError:
+    """Return the translated error for a recording without PyAV/Pillow (I18N-4)."""
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="recording_libraries_missing",
+    )
 
 
 def _recording_libraries_available() -> bool:

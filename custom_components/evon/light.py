@@ -277,10 +277,10 @@ class EvonLight(EvonEntity, LightEntity):
                 # Plain turn-on, or a colour-temperature-only turn_on of a light that
                 # is off: light.turn_on must switch it on, SetColorTemp alone may not.
                 await self._api.turn_on_light(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             # Reset optimistic state so UI shows actual device state
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     def _device_reports_turn_on_target(self, data: dict[str, Any] | None, kwargs: dict[str, Any]) -> bool:
@@ -317,9 +317,9 @@ class EvonLight(EvonEntity, LightEntity):
 
         try:
             await self._api.turn_off_light(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     def _handle_coordinator_update(self) -> None:

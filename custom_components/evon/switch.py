@@ -144,9 +144,9 @@ class EvonSwitch(EvonEntity, SwitchEntity):
 
         try:
             await self._api.turn_on_switch(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -161,9 +161,9 @@ class EvonSwitch(EvonEntity, SwitchEntity):
 
         try:
             await self._api.turn_off_switch(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot)
 
     def _handle_coordinator_update(self) -> None:
@@ -296,9 +296,9 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
 
         try:
             await self._api.turn_on_bathroom_radiator(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
@@ -336,7 +336,9 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
             # yet. Toggling now could switch it ON if the turn_on was lost, and
             # skipping silently would leave it heating for EnableForMins.
             raise HomeAssistantError(
-                f"Radiator {self._device_name}: turn-on not confirmed yet, try turning it off again in a few seconds"
+                translation_domain=DOMAIN,
+                translation_key="radiator_turn_on_unconfirmed",
+                translation_placeholders={"name": self._device_name},
             )
 
         if not current_is_on:
@@ -361,13 +363,13 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
 
         try:
             await self._api.turn_off_bathroom_radiator(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
             # The toggle may have run anyway: the API raises (instead of re-sending
             # over HTTP) when the WS frame left but was not confirmed. Re-read the
             # real state rather than trusting the rolled-back "on".
             self._schedule_post_command_recheck(recheck_snapshot)
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot)
 
     async def async_will_remove_from_hass(self) -> None:
@@ -454,7 +456,11 @@ class EvonCameraRecordingSwitch(EvonEntity, SwitchEntity):
         """Start recording."""
         camera = self._get_camera_entity()
         if not camera:
-            raise HomeAssistantError(f"Camera entity not found for recording switch {self.entity_id}")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="camera_not_found",
+                translation_placeholders={"entity_id": str(self.entity_id)},
+            )
         max_dur = self._entry.options.get(CONF_MAX_RECORDING_DURATION, DEFAULT_MAX_RECORDING_DURATION)
         await camera.async_start_recording(duration=max_dur)
         self.async_write_ha_state()
@@ -463,7 +469,11 @@ class EvonCameraRecordingSwitch(EvonEntity, SwitchEntity):
         """Stop recording."""
         camera = self._get_camera_entity()
         if not camera:
-            raise HomeAssistantError(f"Camera entity not found for recording switch {self.entity_id}")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="camera_not_found",
+                translation_placeholders={"entity_id": str(self.entity_id)},
+            )
         await camera.async_stop_recording()
         self.async_write_ha_state()
 

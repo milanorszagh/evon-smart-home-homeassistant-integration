@@ -275,9 +275,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.open_all_blinds()
                 else:
                     await self._api.open_blind(self._instance_id)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
 
             # Small delay then update state again to ensure UI reflects stopped state
             await asyncio.sleep(COVER_STOP_DELAY)
@@ -305,9 +305,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.open_all_blinds()
                 else:
                     await self._api.open_blind(self._instance_id)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_close_cover(self, **kwargs: Any) -> None:
@@ -346,9 +346,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.close_all_blinds()
                 else:
                     await self._api.close_blind(self._instance_id)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
 
             # Small delay then update state again to ensure UI reflects stopped state
             await asyncio.sleep(COVER_STOP_DELAY)
@@ -374,9 +374,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.close_all_blinds()
                 else:
                     await self._api.close_blind(self._instance_id)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
@@ -402,9 +402,9 @@ class EvonCover(EvonEntity, CoverEntity):
                 await self._api.stop_all_blinds()
             else:
                 await self._api.stop_blind(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
 
         # Small delay then update state again to ensure UI reflects stopped state
         # This helps when multiple blinds are stopped via group action
@@ -438,9 +438,9 @@ class EvonCover(EvonEntity, CoverEntity):
             evon_position = 100 - ha_position
             try:
                 await self._api.set_blind_position(self._instance_id, evon_position)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_open_cover_tilt(self, **kwargs: Any) -> None:
@@ -463,9 +463,9 @@ class EvonCover(EvonEntity, CoverEntity):
 
         try:
             await self._api.set_blind_tilt(self._instance_id, 0)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_close_cover_tilt(self, **kwargs: Any) -> None:
@@ -488,9 +488,9 @@ class EvonCover(EvonEntity, CoverEntity):
 
         try:
             await self._api.set_blind_tilt(self._instance_id, 100)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_set_cover_tilt_position(self, **kwargs: Any) -> None:
@@ -521,9 +521,9 @@ class EvonCover(EvonEntity, CoverEntity):
             evon_angle = 100 - ha_tilt
             try:
                 await self._api.set_blind_tilt(self._instance_id, evon_angle)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     def _device_reports_blind_target(

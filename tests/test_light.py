@@ -321,6 +321,36 @@ async def test_light_api_error_resets_state(hass, mock_config_entry_v2, mock_evo
 
 
 @pytest.mark.asyncio
+async def test_light_api_error_is_translated(hass, mock_config_entry_v2, mock_evon_api_class):
+    """A failed command surfaces as the translated command_failed error (I18N-4):
+    still an EvonApiError (callers keep working), raw API text kept as {error},
+    original exception chained."""
+    from custom_components.evon.api import EvonConnectionError
+
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+
+    original = EvonConnectionError("controller unreachable")
+    mock_evon_api_class.turn_off_light = AsyncMock(side_effect=original)
+
+    with pytest.raises(EvonConnectionError) as exc_info:
+        await hass.services.async_call(
+            "light",
+            "turn_off",
+            {"entity_id": "light.living_room_light"},
+            blocking=True,
+        )
+
+    err = exc_info.value
+    assert err.translation_domain == "evon"
+    assert err.translation_key == "command_failed"
+    assert err.translation_placeholders == {"name": "Living Room Light", "error": "controller unreachable"}
+    assert err.__cause__ is original
+    assert str(err) == "Failed to control Living Room Light: controller unreachable"
+
+
+@pytest.mark.asyncio
 async def test_light_api_error_on_brightness(hass, mock_config_entry_v2, mock_evon_api_class):
     """When set_light_brightness raises EvonApiError during turn_on with brightness, all optimistic state should be cleared."""
     from custom_components.evon.api import EvonApiError

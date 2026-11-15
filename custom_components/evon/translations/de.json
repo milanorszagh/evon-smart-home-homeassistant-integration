@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "{name} konnte nicht gesteuert werden: {error}"
+    },
+    "service_failed": {
+      "message": "Dienstaufruf fehlgeschlagen: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} ist keine Evon-Kamera"
+    },
+    "camera_not_found": {
+      "message": "Kamera-Entität für den Aufnahmeschalter {entity_id} nicht gefunden"
+    },
+    "scene_failed": {
+      "message": "Szene {name} konnte nicht ausgeführt werden: {error}"
+    },
+    "identify_failed": {
+      "message": "Licht {name} konnte nicht identifiziert werden: {error}"
+    },
+    "open_door_failed": {
+      "message": "Tür {name} konnte nicht geöffnet werden: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Heizkörper {name}: Einschalten noch nicht bestätigt. Versuchen Sie in einigen Sekunden erneut, ihn auszuschalten."
+    },
+    "recording_low_disk": {
+      "message": "Nicht genügend freier Speicherplatz für die Aufnahme (benötigt: {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Aufnahme fehlgeschlagen: Die Pakete PyAV/Pillow sind in dieser Home-Assistant-Umgebung nicht verfügbar. Sie sind normalerweise in HA Core enthalten; installieren Sie sie mit 'pip install PyAV Pillow' in der Python-Umgebung von HA."
+    },
+    "recording_no_frames": {
+      "message": "Keine gültigen Bilder für die Aufnahme gefunden"
+    }
   }
 }

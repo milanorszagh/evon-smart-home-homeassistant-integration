@@ -281,9 +281,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 # distinction is controlled by the global Season Mode (per-system),
                 # not per-room HVAC mode. Setting to non-OFF restores comfort preset.
                 await self._api.set_climate_comfort_mode(self._instance_id)
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires
         # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.
@@ -313,9 +313,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
 
             try:
                 await self._api.set_climate_temperature(self._instance_id, temperature)
-            except EvonApiError:
+            except EvonApiError as err:
                 self._rollback_optimistic_state()
-                raise
+                raise self._command_error(err) from err
             # WS normally pushes the state change within ~0.8s.
             # Schedule a fallback recheck — if WS doesn't push, the recheck fires
             # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.
@@ -348,9 +348,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 self._optimistic_state_set_at = None
                 self.async_write_ha_state()
                 return
-        except EvonApiError:
+        except EvonApiError as err:
             self._rollback_optimistic_state()
-            raise
+            raise self._command_error(err) from err
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires
         # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.

@@ -64,7 +64,7 @@ custom_components/evon/
 ├── manifest.json        # Integration manifest (domain, version, dependencies)
 ├── services.yaml        # Service definitions (refresh, home/season state, bulk control, recording)
 ├── py.typed             # PEP 561 marker — the package ships type hints
-├── strings.json         # UI strings
+├── strings.json         # UI strings (entity/device names, exceptions, config/options flows, services)
 └── translations/        # Localization files (en, de, fr, it, sl, es, pt, pl, cs, sk)
 ```
 
@@ -1260,7 +1260,7 @@ Test files:
 - `test_ws_reconnect.py` - WebSocket reconnect tests
 - `test_weather.py` - Weather station (proxy read, discovery/back-off, processor, entities, stations added after setup)
 - `test_poll_prefetch.py` - Safety-net poll: detail prefetch selection, WS-mapped keys, poll-correction diagnostics
-- `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, same `{placeholder}` names in every string, no HA dependency)
+- `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, same `{placeholder}` names in every string; source checks that entity names use `translation_key` and every raised `translation_key` exists in `exceptions` with matching placeholders; no HA dependency)
 - `tests-mcp/` - MCP server tests (`api-client`, `api-relogin`, `helpers`, `index`, `registry`, `stdio`, `tools`, `ws-client` `.test.js`; `helpers.test.js` covers instance-ID validation and the device-class check of the control tools; `api-relogin.test.js` drives the re-login after `302 → /login` / 401 against a real loopback HTTP server; `tools.test.js` runs every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and the TS/Python method-map parity); `stdio.test.js` pins the dotenv-quiet fix (no `injecting env` line on stdout). `card.test.js` tests the Lovelace card JS in a `node:vm` context with DOM stand-ins
 
 Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1904 Python + 92 Node tests at the 1.25.0 review, 2026-11-15); CI enforces `--cov-fail-under=76`.

@@ -521,5 +521,40 @@
         }
       }
     }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Impossible de commander {name} : {error}"
+    },
+    "service_failed": {
+      "message": "L'appel du service a échoué : {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} n'est pas une caméra Evon"
+    },
+    "camera_not_found": {
+      "message": "Entité caméra introuvable pour l'interrupteur d'enregistrement {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Impossible d'exécuter la scène {name} : {error}"
+    },
+    "identify_failed": {
+      "message": "Impossible d'identifier la lumière {name} : {error}"
+    },
+    "open_door_failed": {
+      "message": "Impossible d'ouvrir la porte {name} : {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiateur {name} : mise en marche pas encore confirmée, réessayez de l'éteindre dans quelques secondes"
+    },
+    "recording_low_disk": {
+      "message": "Espace disque insuffisant pour enregistrer ({required_mb} Mo nécessaires)"
+    },
+    "recording_libraries_missing": {
+      "message": "Échec de l'enregistrement : les paquets PyAV/Pillow ne sont pas disponibles dans cet environnement Home Assistant. Ils sont normalement fournis avec HA Core ; installez-les avec 'pip install PyAV Pillow' dans l'environnement Python de HA."
+    },
+    "recording_no_frames": {
+      "message": "Aucune image valide trouvée pour l'enregistrement"
+    }
   }
 }

@@ -185,9 +185,10 @@ class TestRecorderState:
                 "custom_components.evon.camera_recorder._recording_libraries_available",
                 return_value=False,
             ),
-            pytest.raises(HomeAssistantError, match="PyAV"),
+            pytest.raises(HomeAssistantError) as exc_info,
         ):
             await recorder.async_start(max_duration=60)
+        assert exc_info.value.translation_key == "recording_libraries_missing"
         assert recorder.state == RecordingState.IDLE
         assert recorder._task is None
         mock_camera.async_camera_image.assert_not_called()

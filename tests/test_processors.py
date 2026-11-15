@@ -1024,8 +1024,9 @@ class TestPyAVImportError:
         try:
             from homeassistant.exceptions import HomeAssistantError
 
-            with pytest.raises(HomeAssistantError, match="PyAV/Pillow packages are not available"):
+            with pytest.raises(HomeAssistantError) as exc_info:
                 recorder._encode_mp4(Path("/tmp/test.mp4"))
+            assert exc_info.value.translation_key == "recording_libraries_missing"
         finally:
             if had_av:
                 sys.modules["av"] = old_av
