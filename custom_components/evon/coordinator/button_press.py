@@ -104,6 +104,7 @@ class ButtonPressDetector:
                 "press_start": None,
                 "release_count": 0,
                 "pending_timer": None,
+                "long_release_at": None,
             }
 
         state = self._state[instance_id]
@@ -118,14 +119,26 @@ class ButtonPressDetector:
             # long-hold followed by another press).
             if state["press_start"] is not None:
                 state["release_count"] += 1
-                if state.get("pending_timer") is not None:
-                    state["pending_timer"].cancel()
-                    state["pending_timer"] = None
+            # Any press-down cancels the pending single/double decision (the
+            # release count is kept): the timer is re-armed on the release, so a
+            # second click held past the window is still one double press.
+            if state.get("pending_timer") is not None:
+                state["pending_timer"].cancel()
+                state["pending_timer"] = None
             state["press_start"] = now
         else:
             # Button released — determine press type
             press_start = state.get("press_start")
             if press_start is None:
+                long_release_at = state.get("long_release_at")
+                if (
+                    state.get("pending_timer") is None
+                    and long_release_at is not None
+                    and now - long_release_at < self._double_click_delay
+                ):
+                    # A repeated IsOn=False right after a long press (re-sent
+                    # value), not the swallowed-first-True pattern: ignore it.
+                    return
                 # No matching press — Evon controller may coalesce rapid presses.
                 # Count this as an additional release for double-press detection.
                 # This handles two WS patterns:
@@ -152,6 +165,7 @@ class ButtonPressDetector:
                     state["pending_timer"].cancel()
                     state["pending_timer"] = None
                 state["release_count"] = 0
+                state["long_release_at"] = now
                 self._on_press(instance_id, entity_data, "long_press")
             else:
                 # Short press — increment count, schedule delayed check
