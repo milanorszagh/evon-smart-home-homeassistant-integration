@@ -3253,3 +3253,22 @@ class TestSubscriptionListSkipsTemplates:
             ]
         )
         assert [s["Instanceid"] for s in subs] == ["Light1"]
+
+
+class TestCallMethodFireAndForgetReal:
+    @pytest.mark.asyncio
+    async def test_fire_and_forget_sends_and_waits_for_nothing(self):
+        """Climate presets send no MethodReturn: call_method(fire_and_forget=True)
+        returns True as soon as the frame is written and leaves nothing pending."""
+        client, sock = _connected_client()
+        assert await client.call_method("Climate1", "WriteDayMode", [], fire_and_forget=True) is True
+        frame = _sent_frames(sock)[0]
+        assert frame["request"]["methodName"] == "CallMethod"
+        assert frame["request"]["args"] == ["Climate1.WriteDayMode", []]
+        assert client._pending_requests == {}
+
+    @pytest.mark.asyncio
+    async def test_fire_and_forget_send_failure_returns_false(self):
+        client, sock = _connected_client()
+        sock.send_str.side_effect = aiohttp.ClientConnectionResetError("closing")
+        assert await client.call_method("Climate1", "WriteDayMode", [], fire_and_forget=True) is False
