@@ -609,3 +609,122 @@ class TestServiceRefreshAfterCommand:
             await hass.services.async_call("evon", "set_season_mode", {"mode": "cooling"}, blocking=True)
 
         refresh.assert_awaited_once()
+
+
+def _ws_entry(entry_id="ws_entry", host=None):
+    """A config entry with the WebSocket enabled (the client itself is mocked)."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from tests.conftest import TEST_HOST, TEST_PASSWORD, TEST_USERNAME
+
+    return MockConfigEntry(
+        domain="evon",
+        title=f"Evon ({host or TEST_HOST})",
+        data={
+            "connection_type": "local",
+            "host": host or TEST_HOST,
+            "username": TEST_USERNAME,
+            "password": TEST_PASSWORD,
+        },
+        options={"scan_interval": 30, "sync_areas": False, "non_dimmable_lights": [], "http_only": False},
+        entry_id=entry_id,
+    )
+
+
+@pytest.fixture
+def mocked_ws_client():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    client = MagicMock()
+    client.start = AsyncMock()
+    client.stop = AsyncMock()
+    client.subscribe_instances = AsyncMock()
+    client.is_connected = False
+    with patch("custom_components.evon.ws_client.EvonWsClient", return_value=client) as cls:
+        client.cls = cls
+        yield client
+
+
+@requires_ha_test_framework
+class TestReconnectWebsocketService:
+    """Service-level smoke test with the WebSocket enabled (audit gap 7).
+
+    What the new client subscribes to is the coordinator's concern (COORD-1).
+    """
+
+    @pytest.mark.asyncio
+    async def test_reconnect_restarts_the_client(self, hass, mock_evon_api_class, mocked_ws_client):
+        from tests.conftest import TEST_HOST
+
+        entry = _ws_entry()
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert mocked_ws_client.start.await_count == 1
+        assert mocked_ws_client.cls.call_count == 1
+
+        await hass.services.async_call("evon", "reconnect_websocket", {}, blocking=True)
+
+        mocked_ws_client.stop.assert_awaited_once()
+        assert mocked_ws_client.start.await_count == 2
+        # A fresh client for the same local controller
+        assert mocked_ws_client.cls.call_count == 2
+        kwargs = mocked_ws_client.cls.call_args.kwargs
+        assert kwargs["host"] == TEST_HOST
+        assert kwargs["is_remote"] is False
+
+    @pytest.mark.asyncio
+    async def test_reconnect_failure_is_logged_not_raised(self, hass, mock_evon_api_class, mocked_ws_client, caplog):
+        entry = _ws_entry()
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        mocked_ws_client.start.side_effect = RuntimeError("login refused")
+
+        await hass.services.async_call("evon", "reconnect_websocket", {}, blocking=True)
+
+        assert "Failed to reconnect WebSocket" in caplog.text
+
+
+@requires_ha_test_framework
+class TestSecondConfigEntry:
+    """Two entries: services registered once, removed only with the last entry (audit gap 10)."""
+
+    @pytest.mark.asyncio
+    async def test_services_survive_until_last_entry_unloads(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        from pytest_homeassistant.common import MockConfigEntry
+
+        from custom_components.evon.const import DOMAIN
+
+        second = MockConfigEntry(
+            domain=DOMAIN,
+            title="Evon (second)",
+            data={**mock_config_entry_v2.data, "host": "http://192.168.1.101"},
+            options=dict(mock_config_entry_v2.options),
+            entry_id="second_entry",
+        )
+        mock_config_entry_v2.add_to_hass(hass)
+        second.add_to_hass(hass)
+        from homeassistant.config_entries import ConfigEntryState
+
+        # Setting up the integration sets up every entry of the domain
+        assert await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        assert second.state is ConfigEntryState.LOADED
+        assert set(hass.data[DOMAIN]) >= {mock_config_entry_v2.entry_id, second.entry_id}
+
+        # A service acts on every loaded entry
+        await hass.services.async_call(DOMAIN, "all_climate_eco", {}, blocking=True)
+        assert mock_evon_api_class.all_climate_eco.await_count == 2
+
+        await hass.config_entries.async_unload(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        assert hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+        assert mock_config_entry_v2.entry_id not in hass.data[DOMAIN]
+
+        await hass.services.async_call(DOMAIN, "all_climate_eco", {}, blocking=True)
+        assert mock_evon_api_class.all_climate_eco.await_count == 3
+
+        await hass.config_entries.async_unload(second.entry_id)
+        await hass.async_block_till_done()
+        assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH)
