@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-import types
-from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timezone
+from unittest.mock import MagicMock, patch
 
 import pytest
+
+from tests.test_energy_rollover import energy_coordinator
 
 
 class TestBatchedEnergyStatistics:
@@ -16,80 +17,17 @@ class TestBatchedEnergyStatistics:
     def mock_hass(self):
         """Create a mock HomeAssistant instance."""
         hass = MagicMock()
-        hass.async_add_executor_job = AsyncMock()
-        hass.async_create_task = MagicMock()
         hass.is_stopping = False
         return hass
 
     @pytest.fixture
     def coordinator_and_method(self, mock_hass):
-        """Create a coordinator-like object and bind the real method."""
-        import contextlib
-
-        # Import dependencies that the method uses
-        from homeassistant.components.recorder.statistics import statistics_during_period
-        from homeassistant.const import UnitOfEnergy
-        from homeassistant.exceptions import HomeAssistantError
-        from homeassistant.util import dt as dt_util
-
-        from custom_components.evon.const import DOMAIN, ENERGY_STATS_FAILURE_LOG_THRESHOLD
-
-        # Create a mock recorder instance with its own executor job
-        mock_recorder = MagicMock()
-        mock_recorder.async_add_executor_job = AsyncMock()
-
-        # Create a namespace with all required names
-        ns = {}
-        ns["statistics_during_period"] = statistics_during_period
-        ns["UnitOfEnergy"] = UnitOfEnergy
-        ns["HomeAssistantError"] = HomeAssistantError
-        ns["dt_util"] = dt_util
-        ns["ENERGY_STATS_FAILURE_LOG_THRESHOLD"] = ENERGY_STATS_FAILURE_LOG_THRESHOLD
-        ns["DOMAIN"] = DOMAIN
-        ns["contextlib"] = contextlib
-        ns["get_recorder_instance"] = lambda hass: mock_recorder
-        # Create a mock entity registry that maps unique_ids to entity_ids
-        mock_ent_reg = MagicMock()
-        mock_ent_reg.async_get_entity_id.side_effect = lambda domain, platform, unique_id: (
-            f"sensor.{unique_id.replace('evon_meter_energy_', '')}_energy_total"
-        )
-        mock_er = MagicMock()
-        mock_er.async_get.return_value = mock_ent_reg
-        ns["er"] = mock_er
-        ns["_LOGGER"] = MagicMock()
-
-        # Read and compile just the method as a standalone async function
-        import ast
-        import textwrap
-
-        source_path = str(
-            Path(__file__).resolve().parent.parent / "custom_components" / "evon" / "coordinator" / "__init__.py"
-        )
-        with open(source_path) as f:
-            source = f.read()
-
-        tree = ast.parse(source)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_calculate_energy_today_and_month":
-                lines = source.splitlines()
-                func_lines = lines[node.lineno - 1 : node.end_lineno]
-                func_source = "\n".join(func_lines)
-                func_source = textwrap.dedent(func_source)
-                break
-
-        exec(compile(func_source, "<test>", "exec"), ns)
-        real_method = ns["_calculate_energy_today_and_month"]
-
-        # Create coordinator-like object
-        obj = MagicMock()
-        obj.hass = mock_hass
-        obj._energy_stats_consecutive_failures = 0
-        obj._mock_recorder = mock_recorder
-
-        # Bind the real method
-        bound = types.MethodType(real_method, obj)
-
-        return obj, bound
+        """The REAL method bound to a coordinator stand-in (recorder/registry patched)."""
+        with energy_coordinator(
+            mock_hass,
+            lambda unique_id: f"sensor.{unique_id.replace('evon_meter_energy_', '')}_energy_total",
+        ) as pair:
+            yield pair
 
     @pytest.mark.asyncio
     async def test_single_call_for_multiple_meters(self, coordinator_and_method, mock_hass):
@@ -196,11 +134,15 @@ class TestBatchedEnergyStatistics:
             "sensor.meter_a_energy_total": [{"change": 5.0}],
         }
 
-        await calc(smart_meters)
+        # Day 16: the 15 days before today (last 15 elements) + today.
+        with patch(
+            "custom_components.evon.coordinator.dt_util.now",
+            return_value=datetime(2026, 11, 16, 12, 0, tzinfo=timezone.utc),  # noqa: UP017
+        ):
+            await calc(smart_meters)
 
         assert smart_meters[0]["energy_today_calculated"] == 5.0
-        assert smart_meters[0]["energy_this_month_calculated"] is not None
-        assert smart_meters[0]["energy_this_month_calculated"] > 0
+        assert smart_meters[0]["energy_this_month_calculated"] == 155.0
 
     @pytest.mark.asyncio
     async def test_batch_error_handling(self, coordinator_and_method, mock_hass):

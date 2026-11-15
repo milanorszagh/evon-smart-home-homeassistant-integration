@@ -1841,3 +1841,58 @@ class TestPollDetailFailures:
 
         coordinator._handle_ws_values_changed("light_1", {"IsOn": False})
         assert coordinator.get_entity_data("lights", "light_1")["is_on"] is False
+
+
+@requires_ha_test_framework
+class TestButtonPressEndToEnd:
+    """WS IsOn events on a set-up coordinator → real loop timer → bus event."""
+
+    @pytest.fixture
+    def mock_config_entry(self) -> MockConfigEntry:
+        """Create a mock config entry."""
+        return MockConfigEntry(
+            domain="evon",
+            title="Evon Smart Home",
+            data={
+                "host": TEST_HOST,
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+            },
+            options={
+                "scan_interval": 30,
+                "sync_areas": False,
+                "http_only": True,
+            },
+            entry_id="test_button_e2e_entry",
+        )
+
+    async def test_single_press_fires_evon_button_press(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        import asyncio
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        coordinator._button_double_click_delay = 0.01  # keep the real timer short
+
+        events = []
+        hass.bus.async_listen("evon_button_press", events.append)
+        before = coordinator.get_entity_data("button_events", "switch_1")["last_event_id"]
+
+        coordinator._handle_ws_values_changed("switch_1", {"IsOn": True})
+        coordinator._handle_ws_values_changed("switch_1", {"IsOn": False})
+        await asyncio.sleep(0.05)
+        await hass.async_block_till_done()
+
+        assert [e.data for e in events] == [
+            {"device_id": "switch_1", "name": "Hallway Button", "press_type": "single_press"}
+        ]
+        current = coordinator.get_entity_data("button_events", "switch_1")
+        assert current["last_event_type"] == "single_press"
+        assert current["last_event_id"] == before + 1
+        assert any(e is current for e in coordinator.data["button_events"])

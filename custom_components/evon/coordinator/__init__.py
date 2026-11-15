@@ -1449,11 +1449,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 days_this_month_excluding_today = today_day - 1
 
                 month_sum = 0.0
-                if days_this_month_excluding_today > 0 and len(energy_data_month) >= days_this_month_excluding_today:
-                    relevant_days = energy_data_month[-days_this_month_excluding_today:]
-                    _LOGGER.debug(
-                        "Using %d days from energy_data_month: %s", days_this_month_excluding_today, relevant_days
-                    )
+                # A shorter array (new meter) holds fewer days: sum all it has.
+                days_available = min(days_this_month_excluding_today, len(energy_data_month))
+                if days_available > 0:
+                    relevant_days = energy_data_month[-days_available:]
+                    _LOGGER.debug("Using %d days from energy_data_month: %s", days_available, relevant_days)
                     for v in relevant_days:
                         if isinstance(v, (int, float)):
                             month_sum += float(v)

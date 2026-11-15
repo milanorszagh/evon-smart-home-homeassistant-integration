@@ -2,36 +2,14 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 from datetime import datetime, timezone
-from pathlib import Path
-import textwrap
 import types
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 _UTC = timezone.utc  # noqa: UP017
-
-
-def _load_calculate_method():
-    """Load _calculate_energy_today_and_month from source and compile it."""
-    source_path = str(
-        Path(__file__).resolve().parent.parent / "custom_components" / "evon" / "coordinator" / "__init__.py"
-    )
-    with open(source_path) as f:
-        source = f.read()
-
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_calculate_energy_today_and_month":
-            lines = source.splitlines()
-            func_lines = lines[node.lineno - 1 : node.end_lineno]
-            func_source = "\n".join(func_lines)
-            return textwrap.dedent(func_source)
-
-    raise RuntimeError("Could not find _calculate_energy_today_and_month")
 
 
 @pytest.fixture
@@ -39,54 +17,47 @@ def mock_hass():
     """Create a mock HomeAssistant instance."""
     hass = MagicMock()
     hass.is_stopping = False
-    hass.async_add_executor_job = AsyncMock()
-    hass.async_create_task = MagicMock()
     return hass
 
 
 @pytest.fixture
 def calc_method(mock_hass):
-    """Create a bound _calculate_energy_today_and_month method."""
-    from homeassistant.components.recorder.statistics import statistics_during_period
-    from homeassistant.const import UnitOfEnergy
-    from homeassistant.exceptions import HomeAssistantError
-    from homeassistant.util import dt as dt_util
+    """The REAL _calculate_energy_today_and_month bound to a coordinator stand-in.
 
-    from custom_components.evon.const import ENERGY_STATS_FAILURE_LOG_THRESHOLD
+    The recorder and the entity registry are patched where the coordinator
+    module looks them up; entity ids are ``sensor.<unique_id>``.
+    """
+    with energy_coordinator(mock_hass, lambda unique_id: f"sensor.{unique_id}") as (obj, method):
+        yield obj, method
 
-    # Create a mock recorder instance with its own executor job
+
+@contextlib.contextmanager
+def energy_coordinator(hass, entity_id_for_unique_id):
+    """Yield (coordinator stand-in, bound real method) with recorder/registry patched."""
+    from custom_components.evon.coordinator import EvonDataUpdateCoordinator
+
     mock_recorder = MagicMock()
     mock_recorder.async_add_executor_job = AsyncMock()
-
-    ns = {}
-    ns["statistics_during_period"] = statistics_during_period
-    ns["UnitOfEnergy"] = UnitOfEnergy
-    ns["HomeAssistantError"] = HomeAssistantError
-    ns["dt_util"] = dt_util
-    ns["ENERGY_STATS_FAILURE_LOG_THRESHOLD"] = ENERGY_STATS_FAILURE_LOG_THRESHOLD
-    ns["contextlib"] = contextlib
-    ns["_LOGGER"] = MagicMock()
-    ns["DOMAIN"] = "evon"
-    ns["get_recorder_instance"] = lambda hass: mock_recorder
-
-    # Mock entity registry to return predictable entity_ids
     mock_ent_reg = MagicMock()
-    mock_ent_reg.async_get_entity_id = MagicMock(
-        side_effect=lambda domain, integration, unique_id: f"sensor.{unique_id}"
+    mock_ent_reg.async_get_entity_id.side_effect = lambda domain, platform, unique_id: entity_id_for_unique_id(
+        unique_id
     )
-    ns["er"] = MagicMock()
-    ns["er"].async_get = MagicMock(return_value=mock_ent_reg)
 
-    func_source = _load_calculate_method()
-    exec(compile(func_source, "<test>", "exec"), ns)
-    real_method = ns["_calculate_energy_today_and_month"]
-
-    obj = MagicMock()
-    obj.hass = mock_hass
+    obj = MagicMock(spec=EvonDataUpdateCoordinator)
+    obj.hass = hass
     obj._energy_stats_consecutive_failures = 0
     obj._mock_recorder = mock_recorder
+    method = types.MethodType(EvonDataUpdateCoordinator._calculate_energy_today_and_month, obj)
+    with (
+        patch("custom_components.evon.coordinator.get_recorder_instance", return_value=mock_recorder),
+        patch("custom_components.evon.coordinator.er.async_get", return_value=mock_ent_reg),
+    ):
+        yield obj, method
 
-    return obj, types.MethodType(real_method, obj)
+
+def _patch_dt_now(fixed_time):
+    """Freeze the coordinator's clock (restored even if the test body raises)."""
+    return patch("custom_components.evon.coordinator.dt_util.now", return_value=fixed_time)
 
 
 class TestMidnightBoundary:
@@ -100,7 +71,9 @@ class TestMidnightBoundary:
         """
         coordinator, calc = calc_method
 
-        smart_meters = [{"name": "Meter A", "id": "meter_a", "energy_data_month": []}]
+        # A full 31-day array (last element = yesterday, i.e. last month's last
+        # day): none of it belongs to the new month.
+        smart_meters = [{"name": "Meter A", "id": "meter_a", "energy_data_month": [7.0] * 31}]
 
         # Return statistics showing 2 kWh today
         coordinator._mock_recorder.async_add_executor_job.return_value = {
@@ -203,6 +176,54 @@ class TestMonthBoundary:
         assert smart_meters[0]["energy_this_month_calculated"] == 12.0
 
 
+class TestMonthSlice:
+    """The month total takes exactly the days of this month before today."""
+
+    @pytest.mark.asyncio
+    async def test_day_2_with_full_array_uses_only_yesterday(self, calc_method, mock_hass):
+        coordinator, calc = calc_method
+        smart_meters = [{"name": "Meter A", "id": "meter_a", "energy_data_month": [100.0] * 30 + [10.5]}]
+        coordinator._mock_recorder.async_add_executor_job.return_value = {
+            "sensor.evon_meter_energy_meter_a": [{"change": 3.0}],
+        }
+
+        with _patch_dt_now(datetime(2024, 3, 2, 14, 0, 0, tzinfo=_UTC)):
+            await calc(smart_meters)
+
+        assert smart_meters[0]["energy_this_month_calculated"] == 13.5
+
+    @pytest.mark.asyncio
+    async def test_short_array_sums_every_day_it_has(self, calc_method, mock_hass):
+        """COORD-10: a meter with a shorter history (20 days on day 31) contributes
+        the 20 days it has instead of nothing."""
+        coordinator, calc = calc_method
+        smart_meters = [{"name": "Meter A", "id": "meter_a", "energy_data_month": [2.0] * 20}]
+        coordinator._mock_recorder.async_add_executor_job.return_value = {
+            "sensor.evon_meter_energy_meter_a": [{"change": 4.0}],
+        }
+
+        with _patch_dt_now(datetime(2024, 1, 31, 18, 0, 0, tzinfo=_UTC)):
+            await calc(smart_meters)
+
+        assert smart_meters[0]["energy_this_month_calculated"] == 44.0
+
+    @pytest.mark.asyncio
+    async def test_negative_hourly_sum_is_clamped_to_zero(self, calc_method, mock_hass):
+        """A meter correction can make today's hourly changes sum below 0; energy
+        today is then 0, never negative (MUT-50)."""
+        coordinator, calc = calc_method
+        smart_meters = [{"name": "Meter A", "id": "meter_a", "energy_data_month": [5.0] * 31}]
+        coordinator._mock_recorder.async_add_executor_job.return_value = {
+            "sensor.evon_meter_energy_meter_a": [{"change": 1.0}, {"change": -3.0}, {"change": None}],
+        }
+
+        with _patch_dt_now(datetime(2024, 3, 3, 12, 0, 0, tzinfo=_UTC)):
+            await calc(smart_meters)
+
+        assert smart_meters[0]["energy_today_calculated"] == 0.0
+        assert smart_meters[0]["energy_this_month_calculated"] == 10.0
+
+
 class TestStatsFailure:
     """Test behavior when statistics_during_period fails."""
 
@@ -239,18 +260,3 @@ class TestStatsFailure:
             await calc(smart_meters)
 
         assert coordinator._energy_stats_consecutive_failures == 0
-
-
-def _patch_dt_now(fixed_time):
-    """Context manager to patch dt_util.now to return a fixed time."""
-    import homeassistant.util.dt as dt_util
-
-    original = dt_util.now
-
-    def mock_now():
-        return fixed_time
-
-    dt_util.now = mock_now
-    return contextlib.contextmanager(
-        lambda: (setattr(dt_util, "now", mock_now), (yield), setattr(dt_util, "now", original))
-    )()
