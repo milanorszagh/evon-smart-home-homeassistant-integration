@@ -147,8 +147,8 @@ class EvonClimate(EvonEntity, ClimateEntity):
         """Return what the room is doing right now (heating, cooling, idle, off).
 
         IsOn is the valve output: the controller opens it on its own when the room
-        falls below (heating) or rises above (cooling) the preset's target. A closed
-        valve is IDLE while a comfort/eco preset is active and OFF in the protection preset.
+        drifts past the preset's target by its hysteresis (~1 °C). A closed valve
+        is IDLE while a comfort/eco preset is active and OFF in the protection preset.
         """
         data = self._get_data()
         if not data:

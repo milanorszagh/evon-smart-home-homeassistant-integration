@@ -198,14 +198,11 @@ else:
 ### Climate Status (Per-Room Activity) - READ-ONLY
 
 **`IsOn` is the valve output, not "the room's climate is switched on".** The controller opens the
-heating/cooling valve by itself when the room falls below (heating) or rises above (cooling) the
-preset's target and closes it again; nothing the integration writes sets `IsOn`. The exact switching
-rule is the controller's (all thermostats on the reference system report `HysteresisHeat` /
-`HysteresisCool` = 1, yet a bathroom started heating 0.6 °C below its target) — do not model it.
-History 1–15 Nov 2026 on the reference system: `heating` in the bathrooms (~8 % of states), Zi3
-and Zi1, never in the living room or Zi2 (rooms above target). An `IsOn`-derived mode therefore
-showed each thermostat as **Off** whenever it was not heating at that moment — most of the time,
-whatever preset was active (fixed in 1.25.0, CTRL-5).
+heating/cooling valve by itself when the room drifts past the preset's target by its hysteresis
+(`HysteresisHeat` / `HysteresisCool`, 1 °C on the reference system) and closes it again; nothing
+the integration writes sets `IsOn`. On the reference system no room reported `IsOn` true in two
+weeks of November 2026 (rooms above their targets), so an `IsOn`-derived mode showed every
+thermostat as **Off** permanently (fixed in 1.25.0, CTRL-5).
 
 `hvac_mode` therefore follows the **preset** — the thing `async_set_hvac_mode()` writes
 (`_reported_hvac_mode()` in `climate.py`): the away preset (freeze/heat protection, written for

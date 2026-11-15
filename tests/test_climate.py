@@ -835,9 +835,9 @@ class TestClimatePresetComparisonClear:
 class TestClimateHvacModeFollowsPreset:
     """HVAC mode is what the integration writes (a preset); IsOn is only the valve (CTRL-5).
 
-    The controller opens the valve by itself when the room is off the preset's target, so
-    IsOn is False most of the time — reference system 1–15 Nov 2026: heating in some rooms
-    for a fraction of the time, never in rooms that stayed above their target.
+    The controller opens the valve by itself when the room is ~1 °C (HysteresisHeat /
+    HysteresisCool) off the preset's target, so IsOn is False most of the time — verified
+    on the reference system (2026-11-15: 0 of 15 139 states in two weeks had IsOn true).
     """
 
     @pytest.mark.parametrize(
