@@ -2,17 +2,18 @@
 /**
  * Evon Physical Switch/Button Event Listener
  *
- * Attempts to detect physical wall button presses (Taster) via WebSocket.
+ * HISTORICAL experiment (pre-February 2026), kept for reference only.
  *
- * FINDINGS (Negative):
- * - Physical switches (Base.bSwitchUniversal) do NOT expose press events
+ * Its "switches" mode subscribes to Base.bSwitchUniversal instances ONLY. It never
+ * looks at SmartCOM.Switch, the class of the physical wall buttons (Taster) — and
+ * those DO fire ValuesChanged events with IsOn (true on press, false on release);
+ * the HA integration exposes them as event entities (AGENTS.md "Physical Buttons",
+ * docs/WEBSOCKET_API.md -> Physical Switches).
+ *
+ * FINDINGS (negative, Base.bSwitchUniversal only):
+ * - Base.bSwitchUniversal instances do NOT expose press events
  * - They only have static config: ID, Name, Address, Channel, Line
  * - No Pressed, State, Value, or similar properties exist
- * - Button presses are handled internally by the Evon controller
- *
- * WORKAROUND:
- * - Monitor the devices that buttons control (lights, blinds, etc.)
- * - When a light state changes without API call, a button was likely pressed
  *
  * NOTE: For doorbell/intercom events, use ws-security-door.mjs instead!
  * The Intercom2N1000.DoorSwitch DOES expose real-time state.

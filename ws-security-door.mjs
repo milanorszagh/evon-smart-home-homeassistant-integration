@@ -3,16 +3,21 @@
  * Evon Security Door & Intercom Event Monitor
  *
  * Monitors Security.Door and Intercom devices via WebSocket for real-time events.
- * Unlike physical wall switches (Taster), security doors and intercoms DO expose
+ * Like physical wall buttons (SmartCOM.Switch), security doors and intercoms expose
  * real-time state changes that can be subscribed to.
  *
- * FINDINGS:
+ * FINDINGS (reference system):
  * - Door7586 (Eingangstür): IsOpen, DoorIsOpen, CallInProgress work!
  * - Intercom2N1000: DoorBellTriggered, DoorOpenTriggered, IsDoorOpen work!
  * - Intercom2N1000.DoorSwitch: IsOn (doorbell button pressed) works!
  *
  * Usage:
- *   node ws-security-door.mjs
+ *   node ws-security-door.mjs [doorId] [intercomId]
+ *
+ * Needs EVON_HOST, EVON_USERNAME and EVON_PASSWORD (plain or pre-encoded, like the
+ * MCP server; EVON_PASSWORD_ENCODED=true|false overrides the auto-detection) in .env,
+ * or EVON_TOKEN. The instance IDs default to the reference system's Door7586 and
+ * Intercom2N1000 (and <intercomId>.DoorSwitch); pass your own IDs as arguments.
  *
  * Test by:
  *   1. Ring the doorbell → DoorBellTriggered should change to true
@@ -34,12 +39,23 @@ const USERNAME = process.env.EVON_USERNAME;
 const PASSWORD = process.env.EVON_PASSWORD;
 
 const TIMEOUT_SECONDS = 120;
+// Hard-coded defaults are the reference system's IDs; pass your own as arguments.
+const DOOR_ID = process.argv[2] || 'Door7586';
+const INTERCOM_ID = process.argv[3] || 'Intercom2N1000';
 
 // Encode password the Evon way: Base64(SHA512(username + password))
 function encodePassword(username, password) {
   // codeql[js/insufficient-password-hash] Evon API protocol requires Base64(SHA512(user+pass)) — not password storage
   const hash = crypto.createHash('sha512').update(username + password).digest();
   return hash.toString('base64');
+}
+
+// Same rule as src/config.ts isPasswordEncoded(): an 88-char base64 SHA-512 hash is
+// already encoded; EVON_PASSWORD_ENCODED=true|false forces the decision.
+function isPasswordEncoded(password) {
+  if (process.env.EVON_PASSWORD_ENCODED === 'true') return true;
+  if (process.env.EVON_PASSWORD_ENCODED === 'false') return false;
+  return /^[A-Za-z0-9+/]{86}==$/.test(password);
 }
 
 // Get token via HTTP login
@@ -56,7 +72,7 @@ async function getToken() {
   }
 
   console.log('Authenticating...');
-  const encodedPassword = encodePassword(USERNAME, PASSWORD);
+  const encodedPassword = isPasswordEncoded(PASSWORD) ? PASSWORD : encodePassword(USERNAME, PASSWORD);
 
   const response = await fetch(`${EVON_HOST}/login`, {
     method: 'POST',
@@ -65,6 +81,11 @@ async function getToken() {
       'x-elocs-password': encodedPassword,
     },
   });
+
+  if (!response.ok) {
+    console.error(`Login failed: ${response.status} ${response.statusText}`);
+    process.exit(1);
+  }
 
   const token = response.headers.get('x-elocs-token');
   if (!token) {
@@ -126,7 +147,7 @@ async function main() {
     const subscriptions = [
       // Entry door
       {
-        Instanceid: 'Door7586',
+        Instanceid: DOOR_ID,
         Properties: [
           'IsOpen', 'DoorIsOpen', 'CallInProgress', 'DoorOpenTime',
           'DoorBellMelodyTime', 'DoorBellTriggered'
@@ -134,7 +155,7 @@ async function main() {
       },
       // 2N Intercom
       {
-        Instanceid: 'Intercom2N1000',
+        Instanceid: INTERCOM_ID,
         Properties: [
           'DoorBellTriggered', 'DoorOpenTriggered', 'IsDoorOpen',
           'ConnectionToIntercomHasBeenLost', 'ErrorCode', 'CallInProgress'
@@ -142,7 +163,7 @@ async function main() {
       },
       // Doorbell switch (button)
       {
-        Instanceid: 'Intercom2N1000.DoorSwitch',
+        Instanceid: `${INTERCOM_ID}.DoorSwitch`,
         Properties: ['IsOn', 'ActValue', 'Error']
       }
     ];
