@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import io
 from pathlib import Path
@@ -21,6 +22,10 @@ def mock_hass():
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
     hass.bus = MagicMock()
     hass.bus.async_fire = MagicMock()
+    # Like HomeAssistant.async_create_background_task (the encode runs in one, MEDIA-6).
+    hass.async_create_background_task = MagicMock(
+        side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
+    )
     return hass
 
 

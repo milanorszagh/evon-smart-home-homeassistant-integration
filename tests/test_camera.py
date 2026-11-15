@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -254,25 +255,24 @@ class TestEvonCameraSavedPictures:
 
 
 @requires_ha_test_framework
-class TestEvonCameraTurnOnOff:
-    """Test async_turn_on/async_turn_off methods."""
+class TestEvonCameraNoOnOff:
+    """MEDIA-14: turn_on/turn_off changed nothing visible, so ON_OFF is not offered."""
 
-    @pytest.mark.asyncio
-    async def test_turn_on_sets_streaming(self):
+    def test_on_off_feature_not_advertised(self):
+        from homeassistant.components.camera import CameraEntityFeature
+
         coord = _make_coordinator(cam_data=[SAMPLE_CAM])
         cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
-        cam.async_write_ha_state = MagicMock()
-        await cam.async_turn_on()
-        assert cam.is_streaming is True
+        assert not cam.supported_features & CameraEntityFeature.ON_OFF
 
-    @pytest.mark.asyncio
-    async def test_turn_off_clears_streaming(self):
+    def test_no_own_turn_on_off(self):
+        """The dead turn_on/turn_off code and its streaming flag are gone."""
+        assert "async_turn_on" not in EvonCamera.__dict__
+        assert "async_turn_off" not in EvonCamera.__dict__
+        assert "is_streaming" not in EvonCamera.__dict__
         coord = _make_coordinator(cam_data=[SAMPLE_CAM])
         cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
-        cam.async_write_ha_state = MagicMock()
-        cam._is_streaming = True
-        await cam.async_turn_off()
-        assert cam.is_streaming is False
+        assert not hasattr(cam, "_is_streaming")
 
 
 def _recording_camera(tmp_path):
@@ -286,6 +286,10 @@ def _recording_camera(tmp_path):
         return fn(*args)
 
     coord.hass.async_add_executor_job = AsyncMock(side_effect=_executor)
+    # Like HomeAssistant.async_create_background_task (the encode runs in one, MEDIA-6).
+    coord.hass.async_create_background_task = MagicMock(
+        side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
+    )
     cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
     cam.hass = MagicMock()
     cam.entity_id = "camera.intercom_camera"

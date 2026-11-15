@@ -67,6 +67,7 @@ from .const import (
     HOME_STATE_MAP,
     MAX_RECORDING_DURATION,
     MIN_RECORDING_DURATION,
+    RECORDING_SHUTDOWN_TIMEOUT,
     REPAIR_CONNECTION_FAILED,
     REPAIR_RELAY_MIGRATED,
     REPAIR_STALE_ENTITIES_CLEANED,
@@ -245,9 +246,45 @@ def _get_camera_entity_or_raise(hass: HomeAssistant, entity_id: str) -> Any:
     return camera
 
 
+async def _async_save_active_recordings(hass: HomeAssistant, entry_id: str) -> None:
+    """Stop and save this entry's active camera recordings, time-boxed (MEDIA-6).
+
+    HA does not unload config entries at shutdown, so the camera entities are
+    never removed and a running recording would be lost. Waits at most
+    RECORDING_SHUTDOWN_TIMEOUT so a slow encode cannot hold up the shutdown.
+    """
+    from .camera_recorder import RecordingState
+
+    entry_data = hass.data.get(DOMAIN, {}).get(entry_id)
+    if not isinstance(entry_data, dict):
+        return
+    active = [
+        camera for camera in entry_data.get("cameras", {}).values() if camera.recorder.state != RecordingState.IDLE
+    ]
+    if not active:
+        return
+    try:
+        async with asyncio.timeout(RECORDING_SHUTDOWN_TIMEOUT):
+            results = await asyncio.gather(
+                *(camera.recorder.async_shutdown() for camera in active), return_exceptions=True
+            )
+    except TimeoutError:
+        _LOGGER.warning(
+            "Gave up saving the camera recording of %s after %s s; Home Assistant is stopping",
+            ", ".join(camera.entity_id for camera in active),
+            RECORDING_SHUTDOWN_TIMEOUT,
+        )
+        return
+    for camera, result in zip(active, results, strict=True):
+        if isinstance(result, BaseException):
+            _LOGGER.warning("Saving the camera recording of %s at shutdown failed: %s", camera.entity_id, result)
+
+
 @callback
-def _async_register_hass_stop(hass: HomeAssistant, coordinator: EvonDataUpdateCoordinator) -> CALLBACK_TYPE:
-    """Stop polling and the WebSocket when Home Assistant shuts down.
+def _async_register_hass_stop(
+    hass: HomeAssistant, entry_id: str, coordinator: EvonDataUpdateCoordinator
+) -> CALLBACK_TYPE:
+    """Save recordings, stop polling and the WebSocket when Home Assistant shuts down.
 
     Home Assistant does not unload config entries at shutdown, so neither the
     coordinator's ``async_shutdown`` (bound to entry unload) nor
@@ -265,6 +302,9 @@ def _async_register_hass_stop(hass: HomeAssistant, coordinator: EvonDataUpdateCo
     async def _async_on_hass_stop(_: Event) -> None:
         nonlocal unsub
         unsub = None
+        # Save active camera recordings first (time-boxed); HA has already
+        # cancelled their capture loops, the frames are still buffered.
+        await _async_save_active_recordings(hass, entry_id)
         # Block scheduled and requested refreshes first, then close the WebSocket
         # while HA's shared session is still open. async_shutdown_websocket flags
         # the teardown so the disconnect callback neither opens a repair issue
@@ -707,7 +747,7 @@ async def _async_finish_setup(
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     # Stop polling and the WebSocket on HA shutdown (entries are not unloaded then)
-    entry.async_on_unload(_async_register_hass_stop(hass, coordinator))
+    entry.async_on_unload(_async_register_hass_stop(hass, entry.entry_id, coordinator))
 
 
 async def _async_rollback_setup(

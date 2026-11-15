@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -1337,6 +1337,89 @@ class TestHomeAssistantStop:
         assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
         await hass.async_block_till_done()
         assert "Unable to remove unknown job listener" not in caplog.text
+
+    @staticmethod
+    def _fake_camera(state, shutdown):
+        from unittest.mock import MagicMock
+
+        camera = MagicMock()
+        camera.entity_id = "camera.fake"
+        camera.recorder.state = state
+        camera.recorder.async_shutdown = shutdown
+        return camera
+
+    async def test_hass_stop_saves_active_recordings_first(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """MEDIA-6: an active recording is stopped and saved before the WS closes."""
+        from custom_components.evon.camera_recorder import RecordingState
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        ws_client = self._inject_fake_ws_client(coordinator)
+        order: list[str] = []
+
+        async def _save():
+            order.append("recording saved")
+            assert ws_client.stopped is False
+            return "/media/evon_recordings/x.mp4"
+
+        recording = self._fake_camera(RecordingState.RECORDING, AsyncMock(side_effect=_save))
+        idle = self._fake_camera(RecordingState.IDLE, AsyncMock())
+        hass.data[DOMAIN][mock_config_entry.entry_id]["cameras"] = {"a.Cam": recording, "b.Cam": idle}
+
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+
+        recording.recorder.async_shutdown.assert_awaited_once()
+        idle.recorder.async_shutdown.assert_not_called()
+        assert order == ["recording saved"]
+        assert ws_client.stopped is True
+
+        assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    async def test_hass_stop_gives_up_on_a_slow_recording(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The recording save is time-boxed: shutdown continues and logs a warning."""
+        import asyncio
+
+        from custom_components.evon.camera_recorder import RecordingState
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        ws_client = self._inject_fake_ws_client(coordinator)
+
+        async def _hang():
+            await asyncio.Event().wait()
+
+        slow = self._fake_camera(RecordingState.PROCESSING, AsyncMock(side_effect=_hang))
+        hass.data[DOMAIN][mock_config_entry.entry_id]["cameras"] = {"a.Cam": slow}
+
+        with patch("custom_components.evon.RECORDING_SHUTDOWN_TIMEOUT", 0.05):
+            hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+            await hass.async_block_till_done()
+
+        assert ws_client.stopped is True
+        assert "camera.fake" in caplog.text
+        assert any(r.levelname == "WARNING" and "recording" in r.getMessage().lower() for r in caplog.records)
+
+        assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
 
     async def test_disconnect_while_hass_stopping_skips_repair_and_refresh(
         self,

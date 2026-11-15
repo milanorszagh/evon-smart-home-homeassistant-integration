@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.camera import Camera
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -61,7 +61,8 @@ async def async_setup_entry(
 class EvonCamera(EvonEntity, Camera):
     """Representation of an Evon camera (2N Intercom)."""
 
-    _attr_supported_features = CameraEntityFeature.ON_OFF
+    # No CameraEntityFeature.ON_OFF: a snapshot camera has nothing to switch, and
+    # turn_off only flipped a flag nothing read (MEDIA-14).
     _entity_type = ENTITY_TYPE_CAMERAS
     # Change with every frame while a live view is open / with every state write
     # while recording; keep them out of the recorder so the other (large,
@@ -83,7 +84,6 @@ class EvonCamera(EvonEntity, Camera):
         Camera.__init__(self)
         self._attr_name = None  # Use device name
         self._attr_unique_id = f"evon_camera_{instance_id}"
-        self._is_streaming = False
         self._last_image: bytes | None = None
         self._image_lock = asyncio.Lock()
         self._image_event = asyncio.Event()
@@ -139,11 +139,6 @@ class EvonCamera(EvonEntity, Camera):
     def device_info(self) -> DeviceInfo:
         """Return device info for this camera."""
         return self._build_device_info("Intercom Camera")
-
-    @property
-    def is_streaming(self) -> bool:
-        """Return true if the camera is streaming."""
-        return self._is_streaming
 
     @property
     def is_on(self) -> bool:
@@ -254,16 +249,6 @@ class EvonCamera(EvonEntity, Camera):
     async def _fetch_image(self, image_path: str) -> bytes | None:
         """Fetch image from Evon server."""
         return await self.coordinator.api.fetch_image(image_path)
-
-    async def async_turn_on(self) -> None:
-        """Turn on the camera (start streaming)."""
-        self._is_streaming = True
-        self.async_write_ha_state()
-
-    async def async_turn_off(self) -> None:
-        """Turn off the camera (stop streaming)."""
-        self._is_streaming = False
-        self.async_write_ha_state()
 
     async def async_get_saved_picture(self, index: int = 0) -> bytes | None:
         """Get a saved picture by index (0 = most recent).

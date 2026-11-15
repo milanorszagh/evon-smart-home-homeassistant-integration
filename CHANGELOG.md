@@ -96,6 +96,9 @@ Check these before updating:
   instead of being torn down halfway.
 - **Repair issues belong to their config entry**, so Home Assistant removes them together
   with the entry.
+- **`camera.turn_on` / `camera.turn_off` are no longer offered for the Evon camera.** They
+  changed nothing (turning the camera "off" did not stop the pictures), so the on/off switch
+  is gone from the camera.
 
 ### Fixed
 
@@ -166,7 +169,9 @@ Check these before updating:
   automation and user) produced overlapping recordings; a stop during the start is now
   honoured; the recording-finished event of the time-limit stop reported the wrong file (or
   fired after a failed recording); the recordings list briefly emptied after a stop; a
-  recording no longer starts (and records for minutes) when the video libraries are missing.
+  recording no longer starts (and records for minutes) when the video libraries are missing;
+  a recording that is running when Home Assistant restarts or shuts down is now saved (the
+  shutdown waits up to 20 seconds for it) instead of being lost.
   In the card, a slow reply for an earlier click no longer plays the wrong recording and the
   stopwatch resumes when the popup is reopened during a recording (after updating, reload the
   card resource — see the README's card section).

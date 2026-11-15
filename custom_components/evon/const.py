@@ -239,6 +239,8 @@ MIN_RECORDING_DURATION = 30  # seconds
 MAX_RECORDING_DURATION = 3600  # seconds (1 hour)
 MAX_RECORDING_FRAMES = 7200  # Cap frame buffer (1hr at 2fps)
 MIN_RECORDING_FREE_DISK_BYTES = 1024**3  # refuse to start a recording with < 1 GiB free
+# On HA shutdown, wait at most this long for active recordings to encode and save (MEDIA-6)
+RECORDING_SHUTDOWN_TIMEOUT = 20  # seconds
 RECORDING_MEDIA_DIR = "evon_recordings"
 RECORDING_OUTPUT_MP4 = "mp4"
 RECORDING_OUTPUT_MP4_AND_FRAMES = "mp4_and_frames"

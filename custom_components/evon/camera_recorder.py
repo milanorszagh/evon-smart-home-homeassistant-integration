@@ -80,6 +80,9 @@ class EvonCameraRecorder:
         # the TTL, while the stale list stays visible until then (MEDIA-3).
         self._recordings_cache_stale = False
         self._stop_requested = False
+        # The running encode (state PROCESSING); a task of its own so that
+        # cancelling its caller cannot abort it half-way (MEDIA-6).
+        self._finalize_task: asyncio.Task[str | None] | None = None
 
     @property
     def state(self) -> RecordingState:
@@ -172,7 +175,12 @@ class EvonCameraRecorder:
             self._output_format,
         )
 
-        self._task = asyncio.create_task(self._recording_loop())
+        # A tracked background task (MEDIA-6): HA cancels it on shutdown, before
+        # EVENT_HOMEASSISTANT_STOP, whose listener then saves the recording
+        # (async_shutdown). The frames stay buffered when the loop is cancelled.
+        self._task = self._hass.async_create_background_task(
+            self._recording_loop(), name=f"evon_recording_{self._camera.entity_id}"
+        )
 
     async def async_stop(self) -> str | None:
         """Stop recording and encode to MP4.
@@ -197,6 +205,29 @@ class EvonCameraRecorder:
         path = await self._finalize_recording()
         await self._async_refresh_after_finalize()
         return path
+
+    async def async_shutdown(self) -> str | None:
+        """Finish the recording for a Home Assistant shutdown (MEDIA-6).
+
+        HA does not unload config entries at shutdown, so neither the entity
+        removal nor a user stop would save a running recording. Called from the
+        EVENT_HOMEASSISTANT_STOP listener (which time-boxes it):
+
+        - STARTING: the start gives up (like a stop during the start).
+        - RECORDING: stop and encode, like a user stop. HA has usually already
+          cancelled the capture loop; the buffered frames are kept.
+        - PROCESSING: wait for the encode that is already running.
+
+        Returns the path of the saved recording, or None.
+        """
+        if self._state == RecordingState.PROCESSING:
+            if self._finalize_task is None:
+                return None
+            return await asyncio.shield(self._finalize_task)
+        if self._state == RecordingState.IDLE:
+            return None
+        _LOGGER.info("Saving the active recording of %s before Home Assistant stops", self._camera.entity_id)
+        return await self.async_stop()
 
     async def _recording_loop(self) -> None:
         """Background task that captures frames."""
@@ -227,7 +258,9 @@ class EvonCameraRecorder:
                     await asyncio.sleep(_MIN_FRAME_INTERVAL - frame_elapsed)
 
         except asyncio.CancelledError:
-            _LOGGER.debug("Recording stopped by user for %s", self._camera.entity_id)
+            # By a stop, or by HA cancelling background tasks at shutdown; the
+            # frames stay buffered for whoever finalizes.
+            _LOGGER.debug("Capture loop cancelled for %s", self._camera.entity_id)
             return
 
         # Auto-stop when max duration reached
@@ -276,6 +309,17 @@ class EvonCameraRecorder:
             self._state = RecordingState.IDLE
             return None
 
+        # Encode in a task of its own: the auto-stop runs inside the capture loop,
+        # which HA cancels at shutdown. Cancelling the encode half-way cleared the
+        # frames while the executor was still encoding them, and lost the
+        # recording; async_shutdown() waits for this task instead.
+        self._finalize_task = self._hass.async_create_background_task(
+            self._async_encode_recording(), name=f"evon_recording_encode_{self._camera.entity_id}"
+        )
+        return await asyncio.shield(self._finalize_task)
+
+    async def _async_encode_recording(self) -> str | None:
+        """Write the buffered frames (state PROCESSING); always ends IDLE."""
         _LOGGER.info(
             "Processing %d frames for %s",
             len(self._frames),
@@ -318,6 +362,7 @@ class EvonCameraRecorder:
             self._frames.clear()
             self._state = RecordingState.IDLE
             self._recordings_cache_stale = True
+            self._finalize_task = None
 
     @staticmethod
     def _validate_paths(media_dir: Path, mp4_path: Path, frames_dir: Path | None) -> None:
