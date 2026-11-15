@@ -607,6 +607,8 @@ apartment's Home Connect proxy (`Rest.evonHomeConnect.evonHomeConnect`) by POSTi
 is `/instances` (to list the shared controller) or `/instances/{id}` (one instance). The
 remote payload is nested at `response.data.Data.data`. `EvonApi.get_via_home_connect()`
 wraps this. See AGENTS.md → "Weather Station (proxy)" for the full field list.
+A station whose reads fail keeps its last values for up to `STALE_DATA_UNAVAILABLE_AFTER`
+(600 s); after that its entities are unavailable until the next successful read.
 
 ### Device Classes
 

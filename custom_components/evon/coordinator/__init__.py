@@ -211,6 +211,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # poll reads it inline only until the first result exists and otherwise
         # reuses this list, so the proxy is not called twice per cycle.
         self._weather_stations: list[dict[str, Any]] | None = None
+        # Station id -> time.monotonic() of its last successful read. A station
+        # whose reads keep failing is carried over only for STALE_DATA_UNAVAILABLE_AFTER.
+        self._weather_read_at: dict[str, float] = {}
         self._weather_poll_unsub: CALLBACK_TYPE | None = None
         self._weather_poll_running = False
         # Safety-net poll statistics, exposed on the WebSocket status sensor so
@@ -650,13 +653,18 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not data:
             return
         # A station whose read failed this tick keeps its previous reading
-        # instead of blanking all its entities for 30 s (recorded as gaps).
+        # instead of blanking all its entities for 30 s (recorded as gaps) — but
+        # only for STALE_DATA_UNAVAILABLE_AFTER; then its entities go unavailable.
         fresh_ids = {s["id"] for s in stations if s and "id" in s}
         known_ids = {source[1] for source in self._weather_sources or []}
+        now = time.monotonic()
         stations = stations + [
             previous
             for previous in self._weather_stations or []
-            if previous and previous.get("id") in known_ids and previous["id"] not in fresh_ids
+            if previous
+            and previous.get("id") in known_ids
+            and previous["id"] not in fresh_ids
+            and now - self._weather_read_at.get(previous["id"], now) < STALE_DATA_UNAVAILABLE_AFTER
         ]
         self._weather_stations = stations
         # Same pattern as a WebSocket update: replace the list, update the index,
@@ -697,6 +705,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 return None
             if not isinstance(data, dict):
                 return None
+            self._weather_read_at[station_id] = time.monotonic()
             return {"id": station_id, "name": name, "data": data}
 
         results = await asyncio.gather(*[_fetch(src) for src in sources])

@@ -90,6 +90,9 @@ Check these before updating:
   with the first successful update. Shorter outages keep the last values as before.
 - **A device the Evon system no longer reports shows "unavailable"** instead of made-up
   values — a door contact showed "closed", a thermostat "off" and a light "off".
+- **Weather station sensors go unavailable when the station cannot be read for about
+  10 minutes** instead of showing the last reading indefinitely; they come back with the next
+  successful reading.
 - **Camera snapshot after the session expired.** The snapshot request followed the
   controller's redirect to its login page and showed that page's bytes as the image; it
   now logs in again and retries.

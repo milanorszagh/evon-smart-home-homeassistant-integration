@@ -277,7 +277,7 @@ class _StubCoordinator:
     """Minimal stand-in exposing the weather discovery/poll methods.
 
     The methods reference only ``api``, ``config_entry.options``,
-    ``_instances_cache`` and ``_weather_sources`` — no HA runtime — so binding the
+    ``_instances_cache``, ``_weather_sources`` and ``_weather_read_at`` — no HA runtime — so binding the
     real methods onto this stub exercises the orchestration directly.
     """
 
@@ -292,6 +292,7 @@ class _StubCoordinator:
         self._weather_sources = None
         self._weather_discovered_at = None
         self._invalid_weather_override = None
+        self._weather_read_at = {}
 
 
 class TestDiscoverWeatherSources:
@@ -668,6 +669,48 @@ class TestWeatherPolling:
         assert mock_evon_api_class.get_via_home_connect.await_count >= 1
         assert hass.states.get("sensor.dining_temperature").state == "12.5"
         assert coordinator.get_entity_data(ENTITY_TYPE_WEATHER, "WeatherStation1525") is not None
+
+    async def test_station_failing_past_stale_window_turns_unavailable(self, hass, mock_evon_api_class):
+        """COORD-NEW-2: the previous reading is carried over only for
+        STALE_DATA_UNAVAILABLE_AFTER; then the station's entities go unavailable
+        and come back with the next good read."""
+        from homeassistant.helpers import entity_registry as er
+
+        from custom_components.evon.const import DOMAIN, ENTITY_TYPE_WEATHER, STALE_DATA_UNAVAILABLE_AFTER
+
+        entry, coordinator = await self._setup(hass, mock_evon_api_class, [12.5])
+        registry = er.async_get(hass)
+        rain = registry.async_get_entity_id("binary_sensor", DOMAIN, "evon_weather_WeatherStation1525_rain")
+        temp = "sensor.dining_temperature"
+        working_proxy = mock_evon_api_class.get_via_home_connect
+
+        async def _failing(hc_id, path):
+            if path == "/instances":
+                return [{"ID": "WeatherStation1525", "Name": "Dining", "ClassName": EVON_CLASS_WEATHER_PROXY}]
+            raise TimeoutError("proxy timeout")
+
+        mock_evon_api_class.get_via_home_connect = AsyncMock(side_effect=_failing)
+        await coordinator._async_weather_tick(None)
+        await hass.async_block_till_done()
+        assert hass.states.get(temp).state == "12.5"
+
+        # The last good read is now older than the stale window.
+        coordinator._weather_read_at["WeatherStation1525"] -= STALE_DATA_UNAVAILABLE_AFTER + 1
+        await coordinator._async_weather_tick(None)
+        await hass.async_block_till_done()
+        assert coordinator.get_entity_data(ENTITY_TYPE_WEATHER, "WeatherStation1525") is None
+        assert hass.states.get(temp).state == "unavailable"
+        assert hass.states.get(rain).state == "unavailable"
+        # A device poll in between must not resurrect the stale reading.
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert hass.states.get(temp).state == "unavailable"
+
+        mock_evon_api_class.get_via_home_connect = working_proxy
+        await coordinator._async_weather_tick(None)
+        await hass.async_block_till_done()
+        assert hass.states.get(temp).state == "12.5"
+        assert hass.states.get(rain).state != "unavailable"
 
     async def test_tick_while_a_tick_is_running_is_skipped(self, hass, mock_evon_api_class):
         _, coordinator = await self._setup(hass, mock_evon_api_class, [12.5])

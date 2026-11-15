@@ -474,7 +474,12 @@ during that window the controller neither delivered the camera's `image_path` WS
   `CONNECTION_FAILURE_THRESHOLD` failures, independently. Do not go back to serving the
   cache forever — stale values looked live for as long as the controller was down.
 - **Weather:** a station whose read failed in a 30 s tick keeps its previous values
-  (`_async_weather_tick()` appends the last reading of known stations missing from the tick).
+  (`_async_weather_tick()` appends the last reading of known stations missing from the tick) —
+  but only while its last successful read (`_weather_read_at[station_id]`, monotonic, stamped in
+  `_poll_weather_stations()`) is younger than `STALE_DATA_UNAVAILABLE_AFTER` (600 s). After that
+  the station drops out of the data and its sensors/binary sensors turn unavailable (via
+  `EvonEntity.available`); the next good read brings it back. The device poll reuses
+  `_weather_stations`, so it cannot resurrect a dropped station.
 - **Services do not force a poll while the WebSocket is connected** (`_async_refresh_unless_ws()`
   in `__init__.py`): bulk light/blind/climate services and `set_home_state` rely on the WS push.
   `set_season_mode` always polls — `Base.ehThermostat.IsCool` is not pushed over the WebSocket.
@@ -860,7 +865,7 @@ All controllable entities implement optimistic updates to prevent UI flicker whe
 11. **Weather entities are never stale**: `_extract_instance_id_from_unique_id()` returns `None` for `evon_weather_*` (the station lives on the shared controller, not in this controller's instance list); a dotted station ID otherwise reached the air-quality fallback and the entity was removed.
 12. **Missing meter readings are unknown, not 0**: the smart-meter processor stores `energy` / `feed_in_energy` as `None` when `Energy` / `FeedInEnergy` is missing. A `0` looked like a reset of the `total_increasing` counter to the recorder.
 13. **`websocket_connected` is unrecorded**: `EvonEntity._unrecorded_attributes = frozenset({"websocket_connected"})`. HA does not merge this set across subclasses — a subclass extends it with `EvonEntity._unrecorded_attributes | frozenset({...})` (the camera adds `image_last_updated`, `recording_duration`, `recording_frames`).
-14. **A missing instance makes its entities unavailable**: `EvonEntity.available` also requires `_get_data()` to return data when `_entity_type` is set. Before, an entity whose instance the coordinator did not report stayed available and showed defaults — a door contact "closed", climate OFF, light off. Entities without `_entity_type` (the home-state and season selects) read no per-instance data and are unaffected; the image snapshots and the WS status sensors have their own `available`. This does not flap: failed detail GETs are carried over (`_carry_over_failed_instances()`), so an instance only goes missing when the controller really stops reporting it. `EntityData` still returns `None` (not its `default`) when the instance is missing — unknown is the right value, and HA does not read the state of an unavailable entity.
+14. **A missing instance makes its entities unavailable**: `EvonEntity.available` also requires `_get_data()` to return data when `_entity_type` is set. Before, an entity whose instance the coordinator did not report stayed available and showed defaults — a door contact "closed", climate OFF, light off. Entities without `_entity_type` (the home-state and season selects) read no per-instance data and are unaffected; the image snapshots and the WS status sensors have their own `available`. This does not flap: failed detail GETs are carried over (`_carry_over_failed_instances()`), so an instance only goes missing when the controller really stops reporting it (or a weather station has not been read successfully for `STALE_DATA_UNAVAILABLE_AFTER`). `EntityData` still returns `None` (not its `default`) when the instance is missing — unknown is the right value, and HA does not read the state of an unavailable entity.
 
 ## Architecture Decisions (Do Not Change)
 
