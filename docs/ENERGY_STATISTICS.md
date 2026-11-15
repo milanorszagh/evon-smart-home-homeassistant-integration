@@ -57,45 +57,49 @@ The integration imports `EnergyDataMonth` into Home Assistant's **external stati
 
 **Statistic ID**: `evon:energy_smartmeter{ID}` (e.g., `evon:energy_smartmeter3006939`)
 
-**Note**: Dots in meter IDs are normalized to underscores. For example, `SC1.SmartMeter1` becomes `evon:energy_sc1_smartmeter1`.
+**Note**: The meter ID is passed through HA's `slugify()` (lower case, other characters become `_`). For typical IDs this is the same as the older "lower-case, dots → underscores" mapping, so existing statistics keep their ID: `SC1.SmartMeter1` becomes `evon:energy_sc1_smartmeter1`.
 
 ### Import Process (`statistics.py`)
 
 0. **Recorder check**: `recorder` is only an `after_dependency` in `manifest.json` (the hard dependency is `http`), so the integration can load without it. `import_energy_statistics()` calls `get_instance(hass)` and returns early with the debug message `Recorder not available, skipping statistics import` when the recorder is not loaded.
-1. **Rate Limiting**: Statistics are imported at most once per hour
+1. **Rate Limiting**: Statistics are imported at most once per meter per hour. The attempt is recorded *before* the import runs, so a failing import is rate-limited too; a failure is logged (`Energy statistics import for … failed`, WARNING with traceback) instead of escaping the background task.
 2. **Date Mapping**:
    - Window calculated as: `yesterday - 30 days` to `yesterday`
    - Last array element → yesterday's date
    - First array element → 31 days ago
    - **Today is NOT included** (chart shows up to yesterday)
 3. **Cumulative Sum**: HA statistics require cumulative `sum` values:
-   - Baseline point added at `sum=0` before the data window
+   - Baseline point added the day before the data window, carrying the **sum already
+     stored** for that statistic at or before that day (`_async_get_stored_sum()`, which
+     reads `statistics_during_period()` on the recorder's executor with an 800-day
+     lookback, `STORED_SUM_LOOKBACK`). `0` is used only when nothing is stored yet (first import).
    - Each day: Previous sum + daily consumption
 4. **Statistics Type**: `sum` with `change` stat_type for daily consumption display
 
-### Retention limitation (daily granularity ≤ 31 days)
+### History beyond the 31-day window
 
-`EnergyDataMonth` is a **31-day rolling window**, so the integration can only ever
-source the last 31 days of *daily* values. Each import re-anchors the `sum=0`
-baseline just before the current window and rebuilds the cumulative sums across
-it. Because that baseline slides forward one day per import, a day's daily
-`change` is reset to `0` once it falls out of the trailing edge of the 31-day
-window. In practice:
+`EnergyDataMonth` is a **31-day rolling window**, so each import can only rewrite the
+last 31 days of *daily* values. Every import rewrites its window starting from the
+baseline row the day before it, and that baseline continues the cumulative sum the
+recorder already holds there (normally the row written by the previous day's import).
+Days that have left the window therefore keep their stored `change`; the import only
+appends and corrects, it never re-bases the history.
 
-- **Last 31 days (daily):** correct — this is the supported view.
-- **Older than 31 days (daily):** consumption reads `0` (not retained). Evon does
-  not expose daily values beyond 31 days, so there is no correct value to show
-  after the fact.
-- **Older periods (monthly):** preserved separately via the 12-month
-  `EnergyDataYear` → `_import_monthly_statistics` path (see below).
+- **Last 31 days (daily):** rewritten from Evon's values on every import.
+- **Older than 31 days (daily):** kept as stored by earlier imports (not refreshed from
+  Evon any more, since Evon no longer reports them).
+- **Monthly:** the 12-month `EnergyDataYear` → `_import_monthly_statistics` path works the
+  same way (baseline = stored sum the month before the window).
 
-If you need long-term **daily** history, record the native
-`sensor.*_energy` meter entity (state-based long-term statistics) or an HA
-utility-meter helper instead — those accumulate independently of Evon's 31-day
-window. Retaining daily history beyond 31 days in the imported `evon:energy_*`
-statistic would require continuing the cumulative sum from the recorder's last
-stored value rather than re-zeroing the sliding baseline (deliberately not done,
-to avoid the risk of corrupting accumulated energy statistics).
+Versions before 1.25.0 wrote the baseline as `sum=0` on every import, which turned the
+`change` of the day (and month) that had just left the window into `0` — one day of daily
+and one month of monthly history was flattened per day. That history cannot be
+reconstructed after the fact; from 1.25.0 on, the history is kept. A gap longer than the
+window (HA off for weeks) continues from the latest stored row older than the baseline.
+
+For long-term daily history that does not depend on the import at all, you can also use the
+state-based long-term statistics of the `sensor.*_energy_total` meter entity, or an HA
+utility-meter helper.
 
 ### Code Flow
 
@@ -148,7 +152,7 @@ This gives you accurate monthly totals without needing any manual configuration.
 
 The integration also imports monthly consumption statistics from Evon's `EnergyDataYear` array (a 12-element rolling window of monthly values, last element = previous month).
 
-The `_import_monthly_statistics()` function in `statistics.py` creates external statistics with the ID format `evon:energy_monthly_{safe_meter_id}` (e.g., `evon:energy_monthly_smartmeter3006939`). These work the same way as daily statistics: a baseline point is added before the window, and cumulative sums are built so that `stat_types: [change]` shows per-month consumption.
+The `_import_monthly_statistics()` function in `statistics.py` creates external statistics with the ID format `evon:energy_monthly_{safe_meter_id}` (e.g., `evon:energy_monthly_smartmeter3006939`). These work the same way as daily statistics: a baseline point (carrying the stored sum of the month before the window) is added before the window, and cumulative sums are built on it so that `stat_types: [change]` shows per-month consumption.
 
 ## Dashboard Configuration
 
