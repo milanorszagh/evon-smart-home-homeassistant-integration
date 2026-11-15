@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconectar WebSocket",
-      "description": "Reconectar la conexión WebSocket al sistema Evon. Utilice esto si las actualizaciones en tiempo real dejan de funcionar."
+      "description": "Restablecer la conexión WebSocket con el sistema Evon. Utilice esto si las actualizaciones en tiempo real dejan de funcionar."
     },
     "set_home_state": {
       "name": "Establecer estado del hogar",
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entidad de cámara",
-          "description": "La entidad de cámara para detener la grabación."
+          "description": "La entidad de cámara cuya grabación se detendrá."
         }
       }
     }
@@ -334,12 +334,12 @@
           "password": "Contraseña"
         },
         "data_description": {
-          "engine_id": "Su identificador único del sistema Evon Smart Home (ej. 123456)"
+          "engine_id": "Su identificador único del sistema Evon Smart Home (p. ej. 123456)"
         }
       },
       "reauth_confirm": {
-        "title": "Re-autenticar Evon Smart Home",
-        "description": "Las credenciales de su sistema Evon Smart Home ya no son válidas. Introduzca sus credenciales actualizadas.",
+        "title": "Reautenticar Evon Smart Home",
+        "description": "Las credenciales de su sistema Evon Smart Home ya no son válidas. Ingrese sus credenciales actualizadas.",
         "data": {
           "username": "Nombre de usuario",
           "password": "Contraseña"
@@ -386,7 +386,7 @@
     },
     "abort": {
       "already_configured": "Este sistema Evon ya está configurado",
-      "reauth_successful": "Re-autenticación exitosa",
+      "reauth_successful": "Reautenticación exitosa",
       "reconfigure_successful": "Configuración actualizada correctamente"
     }
   },
