@@ -28,7 +28,7 @@ export function registerLightTools(server: McpServer): void {
     {
       light_id: z.string().describe("The light instance ID"),
       action: z.enum(["on", "off", "toggle", "brightness"]).describe("Action to perform"),
-      brightness: z.number().min(0).max(100).optional().describe("Brightness level (0-100)"),
+      brightness: z.number().int().min(0).max(100).optional().describe("Brightness level (0-100)"),
     },
     async ({ light_id, action, brightness }) => {
       const id = (await requireDevice(light_id, ["light"])).ID;

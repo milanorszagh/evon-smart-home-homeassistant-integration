@@ -157,6 +157,40 @@ test("bathroom_radiator_control toggle sends Switch", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// Input schemas: the controller takes whole percentages (HA always sends ints).
+// ---------------------------------------------------------------------------
+
+const { z } = await import("zod");
+
+function accepts(toolName, args) {
+  return z.object(server.tools.get(toolName).schema).safeParse(args).success;
+}
+
+test("brightness, position and angle must be whole numbers 0-100 (MCP-9)", () => {
+  assert.ok(accepts("light_control", { light_id: "L", action: "brightness", brightness: 40 }));
+  assert.ok(!accepts("light_control", { light_id: "L", action: "brightness", brightness: 37.5 }));
+  assert.ok(!accepts("light_control", { light_id: "L", action: "brightness", brightness: 101 }));
+  for (const tool of ["blind_control", "blind_control_all"]) {
+    const base = tool === "blind_control" ? { blind_id: "B" } : {};
+    assert.ok(accepts(tool, { ...base, action: "position", position: 30 }), tool);
+    assert.ok(!accepts(tool, { ...base, action: "position", position: 12.3 }), tool);
+    assert.ok(!accepts(tool, { ...base, action: "angle", angle: 50.5 }), tool);
+    assert.ok(!accepts(tool, { ...base, action: "angle", angle: -1 }), tool);
+  }
+  // Temperatures keep their fraction (21.5 °C is a normal setpoint).
+  assert.ok(accepts("climate_control", { climate_id: "C", action: "set_temperature", temperature: 21.5 }));
+  assert.ok(!accepts("climate_control", { climate_id: "C", action: "set_temperature", temperature: 41 }));
+});
+
+test("call_method params are a short list of scalars (MCP-8)", () => {
+  assert.ok(accepts("call_method", { instance_id: "L", method: "BrightnessSetScaled", params: [40, 0] }));
+  assert.ok(accepts("call_method", { instance_id: "L", method: "SwitchOn" }));
+  assert.ok(!accepts("call_method", { instance_id: "L", method: "SwitchOn", params: [{ nested: { deep: 1 } }] }));
+  assert.ok(!accepts("call_method", { instance_id: "L", method: "SwitchOn", params: [[1, 2]] }));
+  assert.ok(!accepts("call_method", { instance_id: "L", method: "SwitchOn", params: [1, 2, 3, 4, 5] }));
+});
+
+// ---------------------------------------------------------------------------
 // light_control_all: one Base.ehLight group command. The per-light fallback only
 // runs when the controller provably rejected the group command (an HTTP error
 // reply); after a timeout the command may already be executing (AGENTS.md Note #6).

@@ -27,8 +27,8 @@ export function registerBlindTools(server: McpServer): void {
     {
       blind_id: z.string().describe("The blind instance ID"),
       action: z.enum(["up", "down", "stop", "position", "angle"]).describe("Action to perform"),
-      position: z.number().min(0).max(100).optional().describe("Position (0=open, 100=closed)"),
-      angle: z.number().min(0).max(100).optional().describe("Slat angle (0-100)"),
+      position: z.number().int().min(0).max(100).optional().describe("Position (0=open, 100=closed)"),
+      angle: z.number().int().min(0).max(100).optional().describe("Slat angle (0-100)"),
     },
     async ({ blind_id, action, position, angle }) => {
       const id = (await requireDevice(blind_id, ["blind"])).ID;
@@ -55,8 +55,8 @@ export function registerBlindTools(server: McpServer): void {
     "Control all blinds at once",
     {
       action: z.enum(["up", "down", "stop", "position", "angle"]).describe("Action to perform"),
-      position: z.number().min(0).max(100).optional().describe("Position (0=open, 100=closed)"),
-      angle: z.number().min(0).max(100).optional().describe("Slat angle (0-100)"),
+      position: z.number().int().min(0).max(100).optional().describe("Position (0=open, 100=closed)"),
+      angle: z.number().int().min(0).max(100).optional().describe("Slat angle (0-100)"),
     },
     async ({ action, position, angle }) => {
       const instances = await getInstances();

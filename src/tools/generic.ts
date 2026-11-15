@@ -104,7 +104,7 @@ export function registerGenericTools(server: McpServer): void {
     {
       instance_id: z.string().describe("The instance ID"),
       method: z.string().describe("The method name"),
-      params: z.array(z.unknown()).optional().describe("Parameters as an array"),
+      params: z.array(z.union([z.number(), z.string(), z.boolean()])).max(4).optional().describe("Parameters as an array of numbers, strings or booleans (at most 4)"),
     },
     async ({ instance_id, method, params }) => {
       if (!ALLOWED_METHODS.has(method)) {
