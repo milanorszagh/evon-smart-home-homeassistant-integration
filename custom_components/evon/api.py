@@ -413,6 +413,12 @@ class EvonApi:
                     self._increment_login_backoff()
                     raise EvonAuthError("Login failed: Unexpected redirect")
 
+                if response.status == 429 or response.status >= 500:
+                    # Relay/controller restarting or throttling: an outage, not bad
+                    # credentials (EvonAuthError would open the reauth dialog).
+                    self._increment_login_backoff()
+                    raise EvonConnectionError(f"Login failed: server error {response.status} {response.reason}")
+
                 if response.status != 200:
                     self._increment_login_backoff()
                     raise EvonAuthError(f"Login failed: {response.status} {response.reason}")
@@ -431,6 +437,10 @@ class EvonApi:
         except aiohttp.ClientError as err:
             self._increment_login_backoff()
             raise EvonConnectionError(f"Connection error: {err}") from err
+        except TimeoutError as err:
+            # aiohttp's total timeout is a bare TimeoutError, not a ClientError.
+            self._increment_login_backoff()
+            raise EvonConnectionError(f"Login timed out after {DEFAULT_LOGIN_TIMEOUT}s") from err
 
     def _increment_login_backoff(self) -> None:
         """Increment login failure count and set exponential backoff."""

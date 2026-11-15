@@ -2027,7 +2027,9 @@ class TestLoginErrorHandling:
 
     @pytest.mark.asyncio
     async def test_login_timeout(self):
-        """Test timeout during login propagates."""
+        """NET-5: aiohttp's total timeout is a bare TimeoutError. login() must map it to
+        EvonConnectionError (transient: cached data, no reauth) and back off, instead of
+        letting it escape every EvonApiError handler."""
         api = EvonApi(
             host="http://192.168.1.100",
             username="user",
@@ -2040,9 +2042,68 @@ class TestLoginErrorHandling:
 
         api._session = mock_session
 
-        # TimeoutError is not a ClientError, so it should propagate
-        with pytest.raises(TimeoutError):
+        with pytest.raises(EvonConnectionError) as exc_info:
             await api.login()
+        assert not isinstance(exc_info.value, EvonAuthError)
+        assert api._login_failure_count == 1
+
+    @pytest.mark.asyncio
+    async def test_request_with_expired_token_and_login_timeout_is_connection_error(self):
+        """NET-5: the hourly token refresh runs inside _request; a login timeout there
+        must surface as EvonConnectionError, not a bare TimeoutError."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._token = "old"
+        api._token_timestamp = 0.0  # long expired
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post.side_effect = TimeoutError()
+        api._session = mock_session
+
+        with pytest.raises(EvonConnectionError):
+            await api._request("GET", "/instances")
+        mock_session.request.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+    async def test_login_server_error_is_connection_error(self, status):
+        """NET-4: a relay/controller restart (5xx) or throttle (429) during login is not a
+        credentials problem — reported as EvonAuthError it opened the reauth dialog."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        resp = AsyncMock()
+        resp.status = status
+        resp.reason = "Service Unavailable"
+        resp.headers = {}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post = MagicMock(return_value=resp)
+        api._session = mock_session
+
+        with pytest.raises(EvonConnectionError) as exc_info:
+            await api.login()
+        assert not isinstance(exc_info.value, EvonAuthError)
+        assert api._login_failure_count == 1  # still backs off
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_login_rejected_is_auth_error(self, status):
+        """401/403 remain real credential failures."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        resp = AsyncMock()
+        resp.status = status
+        resp.reason = "Unauthorized"
+        resp.headers = {}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post = MagicMock(return_value=resp)
+        api._session = mock_session
+
+        with pytest.raises(EvonAuthError) as exc_info:
+            await api.login()
+        assert not isinstance(exc_info.value, EvonRateLimitError)
 
 
 class TestDebugLogging:
@@ -2523,6 +2584,26 @@ class TestRequestAuthRetry:
         session.request = MagicMock(side_effect=cms)
         api._session = session
         return api
+
+    @pytest.mark.asyncio
+    async def test_request_401_login_timeout_is_connection_error(self):
+        """MUT-7: the re-login after a 401 times out (real login(), bare TimeoutError
+        from aiohttp). That is an outage, never EvonAuthError / reauth."""
+        api = self._api_with_401_then(401)
+        api._session.post = MagicMock(side_effect=TimeoutError())
+        with pytest.raises(EvonConnectionError) as exc_info:
+            await api._request("GET", "/test")
+        assert not isinstance(exc_info.value, EvonAuthError)
+
+    @pytest.mark.asyncio
+    async def test_request_401_unexpected_login_error_is_not_auth_error(self):
+        """MUT-7: only a real credential failure becomes EvonAuthError. Any other error
+        from the re-login (e.g. the session closed during shutdown) propagates as itself
+        instead of being turned into a reauth prompt."""
+        api = self._api_with_401_then(401)
+        api.login = AsyncMock(side_effect=RuntimeError("Session is closed"))
+        with pytest.raises(RuntimeError, match="Session is closed"):
+            await api._request("GET", "/test")
 
     @pytest.mark.asyncio
     async def test_request_401_login_rate_limited_keeps_rate_limit_type(self):
