@@ -294,7 +294,14 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Extract season mode from prefetched data
             thermostat_details = instance_details.get(SEASON_MODE_INSTANCE_ID, {})
-            season_mode = self._extract_season_mode(thermostat_details)
+            if not thermostat_details and self.data is not None:
+                # Transient miss (failed GET): keep the known season instead of
+                # flipping the house to heating and recomputing every climate's
+                # setpoints with heating values. Heating is the first-poll default.
+                season_mode = bool(self.data.get("season_mode", False))
+                _LOGGER.warning("No thermostat data in this poll, keeping the previous season mode")
+            else:
+                season_mode = self._extract_season_mode(thermostat_details)
 
             # Process all device types (synchronous - just dict lookups now)
             lights = process_lights(instance_details, instances, self._get_room_name)

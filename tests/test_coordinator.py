@@ -780,6 +780,40 @@ class TestCoordinatorSeasonMode:
         # Should default to heating when no thermostat data
         assert coordinator.get_season_mode() is False
 
+    async def test_season_mode_preserved_on_transient_thermostat_miss(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """COORD-6: once the season is known, one failed Base.ehThermostat GET must
+        not flip the house to heating (and recompute every climate's setpoints)."""
+        from custom_components.evon.api import EvonConnectionError
+
+        original = MOCK_INSTANCE_DETAILS["Base.ehThermostat"]["IsCool"]
+        try:
+            MOCK_INSTANCE_DETAILS["Base.ehThermostat"]["IsCool"] = True
+            mock_config_entry.add_to_hass(hass)
+            await hass.config_entries.async_setup(mock_config_entry.entry_id)
+            await hass.async_block_till_done()
+        finally:
+            MOCK_INSTANCE_DETAILS["Base.ehThermostat"]["IsCool"] = original
+
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        assert coordinator.get_season_mode() is True
+        cooling_comfort = coordinator.get_entity_data("climates", "climate_1")["comfort_temp"]
+
+        def _get_instance(instance_id):
+            if instance_id == "Base.ehThermostat":
+                raise EvonConnectionError("timeout")
+            return MOCK_INSTANCE_DETAILS.get(instance_id, {})
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=_get_instance)
+        await coordinator.async_refresh()
+
+        assert coordinator.get_season_mode() is True
+        assert coordinator.get_entity_data("climates", "climate_1")["comfort_temp"] == cooling_comfort
+
 
 @requires_ha_test_framework
 class TestCoordinatorWebSocketProperties:
