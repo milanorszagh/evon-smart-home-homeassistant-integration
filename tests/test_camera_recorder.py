@@ -49,6 +49,26 @@ def recorder(mock_hass, mock_camera):
     return EvonCameraRecorder(mock_hass, mock_camera)
 
 
+@pytest.fixture(autouse=True)
+def _plenty_of_disk_space():
+    """Keep start-up checks independent of the test runner's real free space."""
+    with patch(
+        "custom_components.evon.camera_recorder._free_disk_bytes",
+        return_value=100 * 1024**3,
+    ):
+        yield
+
+
+def _yielding_executor(hass):
+    """Make executor jobs yield to the event loop like a real executor does."""
+
+    async def _run(fn, *args):
+        await asyncio.sleep(0)
+        return fn(*args)
+
+    hass.async_add_executor_job = AsyncMock(side_effect=_run)
+
+
 def _make_finalize_mock(recorder_instance):
     """Create an AsyncMock for _finalize_recording that resets state to IDLE."""
     from custom_components.evon.camera_recorder import RecordingState
@@ -161,6 +181,62 @@ class TestRecorderState:
             assert recorder.state == RecordingState.RECORDING
 
             await recorder.async_stop()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_starts_run_exactly_one_loop(self, recorder, mock_hass):
+        """Two overlapping starts (double click, automation + user) start one loop.
+
+        Regression (MEDIA-1): both calls passed the IDLE check before the awaited
+        disk-space check; the second overwrote ``_task`` and orphaned the first loop.
+        """
+        from custom_components.evon.camera_recorder import RecordingState
+
+        _yielding_executor(mock_hass)
+        loops_started = 0
+        release = asyncio.Event()
+
+        async def _fake_loop():
+            nonlocal loops_started
+            loops_started += 1
+            await release.wait()
+
+        with (
+            patch.object(recorder, "_recording_loop", side_effect=_fake_loop),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
+            await asyncio.gather(
+                recorder.async_start(max_duration=300),
+                recorder.async_start(max_duration=300),
+            )
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert loops_started == 1
+            assert recorder.state == RecordingState.RECORDING
+            await recorder.async_stop()
+            assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_stop_during_start_prevents_the_recording(self, recorder, mock_hass):
+        """A stop that arrives while the start is still checking must not be lost."""
+        from custom_components.evon.camera_recorder import RecordingState
+
+        _yielding_executor(mock_hass)
+        loops_started = 0
+
+        async def _fake_loop():
+            nonlocal loops_started
+            loops_started += 1
+
+        with patch.object(recorder, "_recording_loop", side_effect=_fake_loop):
+            start = asyncio.ensure_future(recorder.async_start(max_duration=300))
+            await asyncio.sleep(0)  # start is now inside the disk-space check
+            assert await recorder.async_stop() is None
+            await start
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+        assert loops_started == 0
+        assert recorder.state == RecordingState.IDLE
 
 
 class TestRecordingDuration:

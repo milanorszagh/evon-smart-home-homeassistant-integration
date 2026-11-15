@@ -49,6 +49,7 @@ class RecordingState(enum.Enum):
     """Recording state machine."""
 
     IDLE = "idle"
+    STARTING = "starting"
     RECORDING = "recording"
     PROCESSING = "processing"
 
@@ -75,6 +76,7 @@ class EvonCameraRecorder:
         self._output_format: str = "mp4"
         self._recordings_cache: list[dict[str, str]] | None = None
         self._recordings_cache_time: float = 0.0
+        self._stop_requested = False
 
     @property
     def state(self) -> RecordingState:
@@ -113,8 +115,18 @@ class EvonCameraRecorder:
             _LOGGER.warning("Recording already in progress for %s", self._camera.entity_id)
             return
 
-        free_bytes = await self._hass.async_add_executor_job(_free_disk_bytes, recordings_dir(self._hass))
+        # Claim the recorder before the first await: a second start (double click on
+        # the card, automation + user) must see a non-IDLE state, and a stop that
+        # arrives during the checks below must cancel this start (MEDIA-1).
+        self._state = RecordingState.STARTING
+        self._stop_requested = False
+        try:
+            free_bytes = await self._hass.async_add_executor_job(_free_disk_bytes, recordings_dir(self._hass))
+        except BaseException:
+            self._state = RecordingState.IDLE
+            raise
         if free_bytes is not None and free_bytes < MIN_RECORDING_FREE_DISK_BYTES:
+            self._state = RecordingState.IDLE
             _LOGGER.warning(
                 "Not starting recording for %s: only %d MB free in the recordings folder",
                 self._camera.entity_id,
@@ -123,6 +135,11 @@ class EvonCameraRecorder:
             raise HomeAssistantError(
                 f"Not enough free disk space to record (need {MIN_RECORDING_FREE_DISK_BYTES // 1_048_576} MB)"
             )
+
+        if self._stop_requested:
+            _LOGGER.debug("Recording for %s was stopped before it started", self._camera.entity_id)
+            self._state = RecordingState.IDLE
+            return
 
         if max_duration is not None:
             self._max_duration = max_duration
@@ -149,6 +166,10 @@ class EvonCameraRecorder:
         Returns:
             Path to the recorded MP4 file, or None if recording failed.
         """
+        if self._state == RecordingState.STARTING:
+            # async_start() is still running its checks; make it give up.
+            self._stop_requested = True
+            return None
         if self._state != RecordingState.RECORDING:
             _LOGGER.debug("No recording in progress for %s", self._camera.entity_id)
             return None
