@@ -49,8 +49,9 @@ const server = http.createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
 
-// dist/config.js reads the env once, at first import.
-process.env.EVON_HOST = `http://127.0.0.1:${port}`;
+// dist/config.js reads the env once, at first import. The trailing slash is deliberate
+// (MCP-13): it must not produce `//api/...` request paths.
+process.env.EVON_HOST = `http://127.0.0.1:${port}/`;
 process.env.EVON_USERNAME = "user";
 process.env.EVON_PASSWORD = "pass";
 delete process.env.EVON_PASSWORD_ENCODED;
@@ -73,6 +74,13 @@ test("an expired token (302 -> /login) triggers one re-login and the request is 
   const third = await apiRequest("/instances/B");
   assert.deepEqual(third.data, { token: "t2" });
   assert.equal(state.logins, 2);
+});
+
+test("request paths do not contain a double slash when EVON_HOST ends with /", () => {
+  assert.ok(state.apiPaths.length > 0);
+  for (const p of state.apiPaths) {
+    assert.ok(p.startsWith("/api/instances/"), `unexpected request path ${p}`);
+  }
 });
 
 test("a non-JSON reply clears the cached token so the next call logs in again", async () => {

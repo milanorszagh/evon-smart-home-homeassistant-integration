@@ -71,6 +71,12 @@ for (const variable of ["EVON_PASSWORD", "EVON_USERNAME", "EVON_HOST"]) {
   });
 }
 
+test("startup fails when EVON_HOST has no http(s) scheme (MCP-13)", async () => {
+  const { code, stderr } = await startWithEnv({ EVON_HOST: "192.168.1.10" });
+  assert.equal(code, 1, `expected exit code 1, stderr: ${stderr}`);
+  assert.match(stderr, /EVON_HOST must start with http:\/\/ or https:\/\//);
+});
+
 test("startup fails when EVON_PASSWORD is empty", async () => {
   const { code, stderr } = await startWithEnv({ EVON_PASSWORD: "" });
   assert.equal(code, 1, `expected exit code 1, stderr: ${stderr}`);

@@ -32,7 +32,31 @@ export function isPasswordEncoded(password: string): boolean {
 
 // Environment configuration — read lazily so importing this module for
 // utility functions (e.g. in tests) doesn't throw when env vars are unset.
-export const EVON_HOST = process.env.EVON_HOST;
+/**
+ * Normalise EVON_HOST: trim, drop trailing slashes (a trailing "/" would produce
+ * "//api/..." paths) and require an http:// or https:// scheme. Returns undefined
+ * when unset; throws on a value without a scheme.
+ */
+export function normalizeEvonHost(raw: string | undefined): string | undefined {
+  const value = raw?.trim();
+  if (!value) {
+    return undefined;
+  }
+  if (!/^https?:\/\//i.test(value)) {
+    throw new Error("EVON_HOST must start with http:// or https:// (e.g., http://192.168.1.x).");
+  }
+  return value.replace(/\/+$/, "");
+}
+
+let evonHostError: Error | null = null;
+export const EVON_HOST = ((): string | undefined => {
+  try {
+    return normalizeEvonHost(process.env.EVON_HOST);
+  } catch (error) {
+    evonHostError = error as Error;
+    return undefined;
+  }
+})();
 export const EVON_USERNAME = process.env.EVON_USERNAME || "";
 
 const EVON_PASSWORD_RAW = process.env.EVON_PASSWORD || "";
@@ -55,6 +79,9 @@ export const EVON_PASSWORD =
  * requests rather than validating at import time.
  */
 export function requireEvonHost(): string {
+  if (evonHostError) {
+    throw evonHostError;
+  }
   if (!EVON_HOST) {
     throw new Error(
       "EVON_HOST environment variable is not set. " +

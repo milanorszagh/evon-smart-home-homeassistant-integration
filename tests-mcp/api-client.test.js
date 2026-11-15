@@ -16,6 +16,26 @@ test("encodePassword produces base64 hash and isPasswordEncoded detects it", asy
   assert.ok(isPasswordEncoded(encoded));
 });
 
+test("isPasswordEncoded rejects plain passwords and near-misses", async () => {
+  const { isPasswordEncoded } = await importFresh(CONFIG_URL);
+  for (const value of ["", "pass", "a".repeat(88), "a".repeat(86) + "=", "a".repeat(87) + "=="]) {
+    assert.equal(isPasswordEncoded(value), false, JSON.stringify(value));
+  }
+});
+
+test("normalizeEvonHost strips trailing slashes and requires an http(s) scheme (MCP-13)", async () => {
+  const { normalizeEvonHost } = await importFresh(CONFIG_URL);
+  assert.equal(normalizeEvonHost("http://192.168.1.10/"), "http://192.168.1.10");
+  assert.equal(normalizeEvonHost("https://evon.example:8443//"), "https://evon.example:8443");
+  assert.equal(normalizeEvonHost(" http://192.168.1.10 "), "http://192.168.1.10");
+  assert.equal(normalizeEvonHost("HTTP://192.168.1.10"), "HTTP://192.168.1.10");
+  assert.equal(normalizeEvonHost(undefined), undefined);
+  assert.equal(normalizeEvonHost(""), undefined);
+  for (const bad of ["192.168.1.10", "ftp://host", "ws://host"]) {
+    assert.throws(() => normalizeEvonHost(bad), /EVON_HOST must start with http:\/\/ or https:\/\//, bad);
+  }
+});
+
 test("login caches token until expiry", async () => {
   process.env.EVON_HOST = "http://example.com";
   process.env.EVON_USERNAME = "user";

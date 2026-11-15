@@ -2,7 +2,7 @@
  * API client for Evon Smart Home
  */
 
-import { EVON_HOST, EVON_USERNAME, EVON_PASSWORD, requireEvonHost } from "./config.js";
+import { EVON_USERNAME, EVON_PASSWORD, requireEvonHost } from "./config.js";
 import { API_TIMEOUT_MS, CANONICAL_TO_HTTP_METHOD, TOKEN_VALIDITY_DAYS } from "./constants.js";
 import { performLogin } from "./auth.js";
 import type { ApiResponse } from "./types.js";
@@ -69,7 +69,7 @@ async function fetchApi(endpoint: string, method: string, body: unknown, token: 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    return await fetch(`${EVON_HOST}/api${endpoint}`, {
+    return await fetch(`${requireEvonHost()}/api${endpoint}`, {
       method,
       headers: {
         Cookie: `token=${token}`,
