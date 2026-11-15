@@ -48,6 +48,13 @@ export async function login(): Promise<string> {
   }
 }
 
+/** Forget the cached token, but only if it is still the one that was rejected. */
+function dropToken(rejected: string): void {
+  if (currentToken === rejected) {
+    currentToken = null;
+  }
+}
+
 async function doLogin(): Promise<string> {
   const token = await performLogin(requireEvonHost(), EVON_USERNAME, EVON_PASSWORD);
   currentToken = token;
@@ -94,16 +101,20 @@ export async function apiRequest<T>(
   method: "GET" | "POST" | "PUT" = "GET",
   body?: unknown
 ): Promise<ApiResponse<T>> {
-  let response = await fetchApi(endpoint, method, body, await login());
+  let usedToken = await login();
+  let response = await fetchApi(endpoint, method, body, usedToken);
 
-  // Token expired or rejected: drop it, log in once and retry with a fresh timeout
+  // Token expired or rejected: drop it, log in once and retry with a fresh timeout.
+  // Only drop the token this request was sent with: with two requests in flight the
+  // other one may already have logged in again, and its fresh token must survive.
   if (isAuthRejection(response)) {
-    currentToken = null;
-    response = await fetchApi(endpoint, method, body, await login());
+    dropToken(usedToken);
+    usedToken = await login();
+    response = await fetchApi(endpoint, method, body, usedToken);
 
     // Detect re-auth failure after retry (prevents infinite retry loops)
     if (isAuthRejection(response)) {
-      currentToken = null;
+      dropToken(usedToken);
       throw new Error(`Authentication failed after token refresh: ${endpoint}`);
     }
   }
@@ -118,7 +129,7 @@ export async function apiRequest<T>(
   } catch {
     // A login page or other non-JSON body usually means the session is gone; do not
     // keep reusing the cached token for the rest of its (long) lifetime.
-    currentToken = null;
+    dropToken(usedToken);
     throw new Error(`Invalid JSON response from ${endpoint}`);
   }
 

@@ -14,6 +14,10 @@ const state = {
   // token value -> number of API calls still answered with a redirect
   expired: new Set(),
   htmlOnce: false,
+  // When set, every redirect after the first is answered this many ms later, so a
+  // second rejected request arrives after the first one's re-login has finished.
+  staggerExpiredMs: 0,
+  expiredAnswered: 0,
 };
 
 const server = http.createServer((req, res) => {
@@ -32,8 +36,11 @@ const server = http.createServer((req, res) => {
   state.apiPaths.push(req.url);
   const token = /token=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
   if (state.expired.has(token)) {
-    res.writeHead(302, { location: "/login" });
-    res.end();
+    const delay = state.expiredAnswered++ > 0 ? state.staggerExpiredMs : 0;
+    setTimeout(() => {
+      res.writeHead(302, { location: "/login" });
+      res.end();
+    }, delay);
     return;
   }
   if (state.htmlOnce) {
@@ -90,6 +97,25 @@ test("a non-JSON reply clears the cached token so the next call logs in again", 
   const next = await apiRequest("/instances/C");
   assert.equal(state.logins, loginsBefore + 1, "the next call re-logged in");
   assert.deepEqual(next.data, { token: `t${loginsBefore + 1}` });
+});
+
+test("two requests rejected with the same old token cause one re-login, not two", async () => {
+  // Bulk commands keep two requests in flight. The second rejection must not throw
+  // away the token the first one just obtained (REVIEW-D4, same rule as NET-7).
+  const seed = await apiRequest("/instances/E");
+  const oldToken = seed.data.token;
+  const loginsBefore = state.logins;
+  state.expired.add(oldToken);
+  state.expiredAnswered = 0;
+  state.staggerExpiredMs = 200;
+  try {
+    const [a, b] = await Promise.all([apiRequest("/instances/E1"), apiRequest("/instances/E2")]);
+    assert.equal(state.logins, loginsBefore + 1, "exactly one re-login for both requests");
+    assert.deepEqual(a.data, b.data, "both retried with the same fresh token");
+  } finally {
+    state.staggerExpiredMs = 0;
+    state.expired.delete(oldToken);
+  }
 });
 
 test("a redirect after the re-login is an authentication failure, not a JSON error", async () => {
