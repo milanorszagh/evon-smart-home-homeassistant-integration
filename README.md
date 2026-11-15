@@ -63,7 +63,7 @@ Since Home Assistant 2026.11, HACS is built into Home Assistant as the **Marketp
 
    Or: **Settings** → **Devices & Services** → **Add Integration** → Search "Evon Smart Home"
 
-5. Choose your connection type and enter credentials (see [Connection Methods](#connection-methods) below)
+4. Choose your connection type and enter credentials (see [Connection Methods](#connection-methods) below)
 
 ### Manual Installation
 
@@ -106,7 +106,7 @@ After installation, configure via **Settings** → **Devices & Services** → **
 
 | Option | Description |
 |--------|-------------|
-| **Sync areas from Evon** | Automatically assign devices to HA areas based on evon room assignments |
+| **Sync areas from Evon** | Automatically assign devices to HA areas based on evon room assignments. Applies to new devices and, at each start or reload, to existing devices that have no area yet; an area you assigned yourself is never changed. |
 | **Non-dimmable lights** | Select lights that should be on/off only (useful for LED strips with PWM controllers). Only shown when at least one dimmable light exists. |
 
 **HTTP API vs WebSocket** (collapsible section):
@@ -157,7 +157,6 @@ The integration creates repair issues in **Settings** → **System** → **Repai
 | **WebSocket disconnected** | Warning when the real-time WebSocket connection is lost. Auto-clears on reconnect. |
 | **Stale entities cleaned** | Notice when orphaned entities are removed (dismissible). |
 | **Relay migrated to light** | Notice when relay switch entities are migrated to light entities (dismissible). |
-| **Config migration failed** | Error if configuration was created with a newer incompatible version. |
 
 If your credentials stop working, Home Assistant's own re-authentication prompt appears on the integration card (**Settings** → **Devices & Services**) and guides you through entering new credentials.
 
@@ -251,7 +250,7 @@ For local connections:
 ### Climate
 
 - Target temperature control with min/max limits
-- Activity display: Shows when system is actively Heating, Cooling, or Idle
+- Activity display: shows whether the room is currently Heating, Cooling or Off
 - Current humidity display (if sensor available in the room)
 - Presets:
   - **Comfort** - Normal comfortable temperature
@@ -410,6 +409,8 @@ The integration serves the card at `/evon/evon-camera-recording-card.js`, but yo
 2. Enter the URL `/evon/evon-camera-recording-card.js` and choose the type **JavaScript module**
 3. Reload the browser page
 
+After updating the integration, your browser may keep showing the old card. Edit the resource and append a version to the URL, for example `/evon/evon-camera-recording-card.js?v=1.25.0` (change it on every update), or hard-refresh the browser page.
+
 If you manage dashboards in YAML, add the resource to `configuration.yaml` instead:
 ```yaml
 lovelace:
@@ -501,7 +502,7 @@ The integration provides the following actions that can be called from automatio
 | `evon.start_recording` | Start recording snapshots from a camera. Fields: `entity_id` (camera entity, required), `duration` (optional, 30–3600 seconds; uses the configured maximum if omitted) |
 | `evon.stop_recording` | Stop an active camera recording and save the video. Field: `entity_id` (camera entity, required) |
 
-For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`.
+For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`. An invalid value (for example an unknown home state or season mode) makes the action fail with an error instead of being ignored.
 
 ### Example Automations
 
@@ -679,6 +680,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for setup instructions and available tools.
 | **"Failed to connect"** during setup | Verify the evon system is powered on and reachable. Try pinging the IP address. |
 | **Devices show "Unavailable"** | Check that the evon system is reachable from Home Assistant, then reload the integration (see below). |
 | **Slow state updates** | Ensure WebSocket is enabled (uncheck "Use HTTP API only" in options). |
+| **"Too many login attempts"** during setup | The evon system (or the remote relay) is throttling logins. Wait a minute and try again — your credentials were not rejected. |
 | **Remote access not working** | Verify Engine ID is correct. Check that remote access is enabled in your evon system. |
 
 **Devices show "Unavailable":** this means the integration could not fetch device states from the evon system. Check that the system is reachable from Home Assistant (try pinging its IP address), then reload the integration via **Settings** → **Devices & Services** → **Evon** → **⋮** → **Reload**. A lost WebSocket connection alone does not make devices unavailable — the integration falls back to polling.
@@ -690,7 +692,8 @@ Check the WebSocket status in the Home Assistant logs (**Settings** → **System
 | Message | Meaning |
 |---------|---------|
 | `WebSocket connected to Evon Smart Home` | Working normally |
-| `WebSocket connection failed: ...` | Network / firewall issue — the error details follow the colon |
+| `WebSocket connection failed: ...` | Network / firewall issue — the error details follow the colon. Retried automatically with an increasing delay |
+| `WebSocket closed by the server after … s; reconnecting in … seconds` | The evon system or the remote relay ended the session. The integration waits before reconnecting, longer each time the connection drops again quickly |
 | `WebSocket login failed: Invalid credentials` | Check your username and password |
 
 If WebSocket keeps disconnecting:
@@ -704,6 +707,7 @@ If WebSocket keeps disconnecting:
 |---------|----------|
 | **Missing devices** | Go to Settings → Devices & Services → Evon → Reload |
 | **Stale entities** | The integration automatically cleans up removed devices on restart |
+| **Leftover devices** | A device that the evon system no longer reports can be deleted from its device page (**⋮** → **Delete**). Devices that still exist in evon cannot be deleted |
 | **Wrong room assignment** | Enable "Sync areas from Evon" in options, then reload |
 
 ### Debug Logging
