@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+from homeassistant.exceptions import HomeAssistantError
 import pytest
 
 from custom_components.evon.const import DOMAIN, ENTITY_TYPE_BLINDS, ENTITY_TYPE_LIGHTS
@@ -162,3 +163,117 @@ class TestEntityBulkServices:
         other_api.all_lights_off.assert_awaited_once_with()
         mock_evon_api_class.turn_off_light.assert_not_called()
         other_api.turn_off_light.assert_not_called()
+
+
+class TestServicesRaiseWhenNothingSucceeded:
+    """SETUP-7: a service whose every attempted call failed raises, so automations notice.
+
+    Partial failure keeps the warning and succeeds; nothing to do is not a failure.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "api_method"), CLIMATE_SERVICES)
+    async def test_climate_bulk_raises_when_every_entry_fails(
+        self, hass, loaded_entry, mock_evon_api_class, service, api_method
+    ):
+        getattr(mock_evon_api_class, api_method).side_effect = Exception("controller unreachable")
+        other_api, _ = _add_fake_entry(hass, "second_entry")
+        getattr(other_api, api_method).side_effect = Exception("relay down")
+
+        with pytest.raises(HomeAssistantError, match="relay down|controller unreachable"):
+            await hass.services.async_call(DOMAIN, service, {}, blocking=True)
+
+        # Every entry was still attempted.
+        getattr(other_api, api_method).assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "api_method"), CLIMATE_SERVICES)
+    async def test_climate_bulk_partial_failure_succeeds(
+        self, hass, loaded_entry, mock_evon_api_class, service, api_method
+    ):
+        getattr(mock_evon_api_class, api_method).side_effect = Exception("controller unreachable")
+        _add_fake_entry(hass, "second_entry")
+
+        await hass.services.async_call(DOMAIN, service, {}, blocking=True)
+
+    @pytest.mark.asyncio
+    async def test_blinds_bulk_raises_when_every_device_fails(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.close_blind.side_effect = Exception("controller unreachable")
+
+        with pytest.raises(HomeAssistantError, match="controller unreachable"):
+            await hass.services.async_call(DOMAIN, "all_blinds_close", {}, blocking=True)
+
+        assert mock_evon_api_class.close_blind.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_blinds_bulk_without_devices_is_not_a_failure(self, hass, loaded_entry, mock_evon_api_class):
+        coordinator = hass.data[DOMAIN][loaded_entry.entry_id]["coordinator"]
+        coordinator.data[ENTITY_TYPE_BLINDS] = []
+
+        await hass.services.async_call(DOMAIN, "all_blinds_open", {}, blocking=True)
+
+        mock_evon_api_class.open_blind.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_all_lights_off_raises_when_group_and_fallback_fail(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.all_lights_off.side_effect = Exception("no Base.ehLight")
+        mock_evon_api_class.turn_off_light.side_effect = Exception("controller unreachable")
+        coordinator = hass.data[DOMAIN][loaded_entry.entry_id]["coordinator"]
+        coordinator.data[ENTITY_TYPE_LIGHTS] = [{"id": "light_on", "is_on": True}]
+
+        with pytest.raises(HomeAssistantError, match="controller unreachable"):
+            await hass.services.async_call(DOMAIN, "all_lights_off", {}, blocking=True)
+
+    @pytest.mark.asyncio
+    async def test_all_lights_off_raises_when_group_fails_and_nothing_to_fall_back_to(
+        self, hass, loaded_entry, mock_evon_api_class
+    ):
+        """The group command was the only attempted call; it failed, so the service failed."""
+        mock_evon_api_class.all_lights_off.side_effect = Exception("controller unreachable")
+        coordinator = hass.data[DOMAIN][loaded_entry.entry_id]["coordinator"]
+        coordinator.data[ENTITY_TYPE_LIGHTS] = [{"id": "light_off", "is_on": False}]
+
+        with pytest.raises(HomeAssistantError, match="controller unreachable"):
+            await hass.services.async_call(DOMAIN, "all_lights_off", {}, blocking=True)
+
+    @pytest.mark.asyncio
+    async def test_all_lights_off_fallback_success_is_not_a_failure(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.all_lights_off.side_effect = Exception("no Base.ehLight")
+        coordinator = hass.data[DOMAIN][loaded_entry.entry_id]["coordinator"]
+        coordinator.data[ENTITY_TYPE_LIGHTS] = [{"id": "light_on", "is_on": True}]
+
+        await hass.services.async_call(DOMAIN, "all_lights_off", {}, blocking=True)
+
+        mock_evon_api_class.turn_off_light.assert_awaited_once_with("light_on")
+
+    @pytest.mark.asyncio
+    async def test_set_home_state_raises_when_every_entry_fails(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.activate_home_state.side_effect = Exception("controller unreachable")
+
+        with pytest.raises(HomeAssistantError, match="controller unreachable"):
+            await hass.services.async_call(DOMAIN, "set_home_state", {"state": "night"}, blocking=True)
+
+    @pytest.mark.asyncio
+    async def test_set_home_state_partial_failure_succeeds(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.activate_home_state.side_effect = Exception("controller unreachable")
+        other_api, _ = _add_fake_entry(hass, "second_entry")
+
+        await hass.services.async_call(DOMAIN, "set_home_state", {"state": "night"}, blocking=True)
+
+        other_api.activate_home_state.assert_awaited_once_with("HomeStateNight")
+
+    @pytest.mark.asyncio
+    async def test_set_season_mode_raises_when_every_entry_fails(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.set_season_mode.side_effect = Exception("controller unreachable")
+
+        with pytest.raises(HomeAssistantError, match="controller unreachable"):
+            await hass.services.async_call(DOMAIN, "set_season_mode", {"mode": "cooling"}, blocking=True)
+
+    @pytest.mark.asyncio
+    async def test_set_season_mode_partial_failure_succeeds(self, hass, loaded_entry, mock_evon_api_class):
+        mock_evon_api_class.set_season_mode.side_effect = Exception("controller unreachable")
+        other_api, _ = _add_fake_entry(hass, "second_entry")
+
+        await hass.services.async_call(DOMAIN, "set_season_mode", {"mode": "heating"}, blocking=True)
+
+        other_api.set_season_mode.assert_awaited_once_with(False)

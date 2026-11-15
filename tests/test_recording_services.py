@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+from homeassistant.exceptions import ServiceValidationError
 import pytest
 import voluptuous as vol
 
@@ -239,7 +240,7 @@ class TestRecordingServicesIntegration:
 
     @pytest.mark.asyncio
     async def test_start_recording_camera_not_found(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Test start_recording logs error when camera entity not in registry."""
+        """An entity that is not an Evon camera fails the call (SETUP-7), not just a log line."""
         mock_config_entry_v2.add_to_hass(hass)
         await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
         await hass.async_block_till_done()
@@ -247,10 +248,40 @@ class TestRecordingServicesIntegration:
         # Set up a state but no camera object in cameras dict
         hass.states.async_set("camera.nonexistent", "idle")
 
-        # Should not raise
-        await hass.services.async_call(
-            DOMAIN,
-            "start_recording",
-            {"entity_id": "camera.nonexistent"},
-            blocking=True,
-        )
+        with pytest.raises(ServiceValidationError, match=r"camera\.nonexistent"):
+            await hass.services.async_call(
+                DOMAIN,
+                "start_recording",
+                {"entity_id": "camera.nonexistent"},
+                blocking=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_start_recording_unknown_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        """An entity without any state fails the call (SETUP-7)."""
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        with pytest.raises(ServiceValidationError, match=r"camera\.does_not_exist"):
+            await hass.services.async_call(
+                DOMAIN,
+                "start_recording",
+                {"entity_id": "camera.does_not_exist"},
+                blocking=True,
+            )
+
+    @pytest.mark.asyncio
+    async def test_stop_recording_camera_not_found(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        """stop_recording for an entity that is not an Evon camera fails the call (SETUP-7)."""
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        with pytest.raises(ServiceValidationError, match=r"camera\.nonexistent"):
+            await hass.services.async_call(
+                DOMAIN,
+                "stop_recording",
+                {"entity_id": "camera.nonexistent"},
+                blocking=True,
+            )

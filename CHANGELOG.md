@@ -39,6 +39,17 @@ Check these before updating:
   *Who:* only automations or scripts that pass such a value (for example a typo, or the old
   `HomeStateNight` IDs) — they did nothing before and now stop at that step.
   *What to do:* use one of the listed values.
+- **Evon actions report an error when nothing worked.** The bulk actions
+  (`evon.all_lights_off`, `evon.all_blinds_open`/`close`, `evon.all_climate_*`),
+  `evon.set_home_state` and `evon.set_season_mode` now fail with an error when none of their
+  commands reached the Evon system (for example while it is unreachable); before, they logged a
+  warning and reported success. If only some devices fail, the action still succeeds.
+  `evon.start_recording` / `evon.stop_recording` fail with an error for an entity that is not
+  an Evon camera instead of only logging it.
+  *Who:* automations and scripts that call these actions while the Evon system may be
+  unreachable — they used to carry on silently and now stop at that step.
+  *What to do:* nothing, if stopping is what you want; otherwise set `continue_on_error: true`
+  on that step.
 - **MCP server: `call_method` and the control tools only act on lights, blinds, climate and
   bathroom radiators, and `call_method` only accepts the documented methods of each device
   kind** — lights `SwitchOn`, `SwitchOff`, `BrightnessSetScaled`; blinds `Open`, `Close`,

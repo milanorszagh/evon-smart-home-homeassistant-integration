@@ -10,7 +10,12 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -98,6 +103,33 @@ SET_HOME_STATE_SCHEMA = vol.Schema({vol.Required("state"): vol.All(cv.string, vo
 SET_SEASON_MODE_SCHEMA = vol.Schema({vol.Required("mode"): vol.All(cv.string, vol.In(["heating", "cooling"]))})
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class _ServiceOutcome:
+    """Count the API calls a service attempted, to fail it when none succeeded (SETUP-7).
+
+    Each failure is still logged as a warning where it happens. Partial failure
+    (at least one call succeeded) keeps the service successful; a service that
+    attempted nothing (no entries, no devices) is not a failure either.
+    """
+
+    def __init__(self, service_name: str) -> None:
+        self.service_name = service_name
+        self.succeeded = 0
+        self.failed = 0
+        self.last_error: Exception | None = None
+
+    def success(self) -> None:
+        self.succeeded += 1
+
+    def failure(self, err: Exception) -> None:
+        self.failed += 1
+        self.last_error = err
+
+    def raise_if_nothing_succeeded(self) -> None:
+        """Raise HomeAssistantError when every attempted call failed."""
+        if self.failed and not self.succeeded:
+            raise HomeAssistantError(f"{self.service_name} failed: {self.last_error}")
 
 
 def _apply_debug_logging(entry: ConfigEntry) -> None:
@@ -202,6 +234,14 @@ def _find_camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
             if camera.entity_id == entity_id:
                 return camera
     return None
+
+
+def _get_camera_entity_or_raise(hass: HomeAssistant, entity_id: str) -> Any:
+    """Return the Evon camera for a recording service, or fail the call (SETUP-7)."""
+    camera = _find_camera_entity(hass, entity_id)
+    if camera is None:
+        raise ServiceValidationError(f"{entity_id} is not an Evon camera")
+    return camera
 
 
 @callback
@@ -419,6 +459,7 @@ async def _async_finish_setup(
             state = call.data["state"]  # validated by SET_HOME_STATE_SCHEMA
             evon_state = HOME_STATE_MAP[state]
             _LOGGER.info("Set home state service called: %s -> %s", state, evon_state)
+            outcome = _ServiceOutcome("Set home state")
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).values())
                 for entry_data in entries:
@@ -429,14 +470,19 @@ async def _async_finish_setup(
                             await entry_data["api"].activate_home_state(evon_state)
                         except Exception as err:
                             _LOGGER.warning("Failed to set home state: %s", err)
+                            outcome.failure(err)
+                        else:
+                            outcome.success()
                     if "coordinator" in entry_data:
                         await _async_refresh_unless_ws(entry_data["coordinator"])
+            outcome.raise_if_nothing_succeeded()
 
         async def handle_set_season_mode(call: ServiceCall) -> None:
             """Handle the set season mode service call."""
             mode = call.data["mode"]  # validated by SET_SEASON_MODE_SCHEMA
             is_cooling = mode == "cooling"
             _LOGGER.info("Set season mode service called: %s", mode)
+            outcome = _ServiceOutcome("Set season mode")
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).values())
                 for entry_data in entries:
@@ -447,10 +493,14 @@ async def _async_finish_setup(
                             await entry_data["api"].set_season_mode(is_cooling)
                         except Exception as err:
                             _LOGGER.warning("Failed to set season mode: %s", err)
+                            outcome.failure(err)
+                        else:
+                            outcome.success()
                     if "coordinator" in entry_data:
                         # Always poll: the global season flag (Base.ehThermostat.IsCool)
                         # is not pushed over the WebSocket.
                         await entry_data["coordinator"].async_refresh()
+            outcome.raise_if_nothing_succeeded()
 
         async def _bulk_api_call(
             service_name: str,
@@ -458,6 +508,7 @@ async def _async_finish_setup(
         ) -> None:
             """Execute a bulk API method across all entries."""
             _LOGGER.info("%s service called", service_name)
+            outcome = _ServiceOutcome(service_name)
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).items())
                 for _entry_id, entry_data in entries:
@@ -474,7 +525,11 @@ async def _async_finish_setup(
                         await getattr(api, api_method)()
                     except Exception as err:
                         _LOGGER.warning("Failed %s: %s", service_name, err)
+                        outcome.failure(err)
+                    else:
+                        outcome.success()
                     await _async_refresh_unless_ws(coordinator)
+            outcome.raise_if_nothing_succeeded()
 
         async def _bulk_entity_call(
             service_name: str,
@@ -487,9 +542,12 @@ async def _async_finish_setup(
 
             With ``group_method`` the controller's own group command (one request) is
             tried first per entry; the per-entity loop is the fallback when it fails
-            (older controller without the group object, HTTP 404, ...).
+            (older controller without the group object, HTTP 404, ...). A failed
+            group command counts as a failed call; a fallback call that succeeds
+            makes the service successful.
             """
             _LOGGER.info("%s service called", service_name)
+            outcome = _ServiceOutcome(service_name)
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).items())
                 for _entry_id, entry_data in entries:
@@ -512,7 +570,9 @@ async def _async_finish_setup(
                                 group_method,
                                 err,
                             )
+                            outcome.failure(err)
                         else:
+                            outcome.success()
                             await _async_refresh_unless_ws(coordinator)
                             continue
                     if coordinator.data and entity_type in coordinator.data:
@@ -531,7 +591,11 @@ async def _async_finish_setup(
                                 await getattr(api, api_method)(entity_id)
                             except Exception as err:
                                 _LOGGER.warning("Failed %s for %s: %s", service_name, entity_id, err)
+                                outcome.failure(err)
+                            else:
+                                outcome.success()
                     await _async_refresh_unless_ws(coordinator)
+            outcome.raise_if_nothing_succeeded()
 
         async def handle_all_lights_off(call: ServiceCall) -> None:
             await _bulk_entity_call(
@@ -562,25 +626,14 @@ async def _async_finish_setup(
             # entity_id and duration are validated by START_RECORDING_SCHEMA.
             entity_id = call.data["entity_id"]
             duration = call.data.get("duration")
-            entity = hass.states.get(entity_id)
-            if not entity:
-                _LOGGER.error("Entity %s not found", entity_id)
-                return
-            # Find the camera entity object
-            camera_entity = _find_camera_entity(hass, entity_id)
-            if camera_entity:
-                await camera_entity.async_start_recording(duration=duration)
-            else:
-                _LOGGER.error("Camera entity %s not found", entity_id)
+            camera_entity = _get_camera_entity_or_raise(hass, entity_id)
+            await camera_entity.async_start_recording(duration=duration)
 
         async def handle_stop_recording(call: ServiceCall) -> None:
             """Handle the stop recording service call."""
             entity_id = call.data["entity_id"]  # validated by STOP_RECORDING_SCHEMA
-            camera_entity = _find_camera_entity(hass, entity_id)
-            if camera_entity:
-                await camera_entity.async_stop_recording()
-            else:
-                _LOGGER.error("Camera entity %s not found", entity_id)
+            camera_entity = _get_camera_entity_or_raise(hass, entity_id)
+            await camera_entity.async_stop_recording()
 
         hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
         hass.services.async_register(DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)

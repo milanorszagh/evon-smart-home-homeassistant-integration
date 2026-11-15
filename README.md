@@ -502,7 +502,7 @@ The integration provides the following actions that can be called from automatio
 | `evon.start_recording` | Start recording snapshots from a camera. Fields: `entity_id` (camera entity, required), `duration` (optional, 30–3600 seconds; uses the configured maximum if omitted) |
 | `evon.stop_recording` | Stop an active camera recording and save the video. Field: `entity_id` (camera entity, required) |
 
-For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`. An invalid value (for example an unknown home state or season mode) makes the action fail with an error instead of being ignored.
+For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`. An invalid value (for example an unknown home state or season mode, or an entity that is not an evon camera) makes the action fail with an error instead of being ignored. The bulk, home-state and season-mode actions also fail with an error when **none** of their commands reached the evon system (for example while it is unreachable); if only some devices fail, the action succeeds and the failures are logged as warnings. To let an automation carry on regardless, set `continue_on_error: true` on that step.
 
 ### Example Automations
 
