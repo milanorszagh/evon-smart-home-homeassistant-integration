@@ -504,3 +504,73 @@ class TestBulkServiceIdValidation:
         assert ".." not in called_ids
         # Legit lights were still processed (the filter didn't nuke everything).
         assert called_ids, "expected at least one legitimate light to be turned off"
+
+
+@requires_ha_test_framework
+class TestSetupRollback:
+    """A failure late in async_setup_entry must not leave a half-set-up entry behind (SETUP-1)."""
+
+    @pytest.fixture
+    def ws_client(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        client = MagicMock()
+        client.start = AsyncMock()
+        client.stop = AsyncMock()
+        client.subscribe_instances = AsyncMock()
+        client.is_connected = False
+        with patch("custom_components.evon.ws_client.EvonWsClient", return_value=client):
+            yield client
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_step", ["recordings_dir", "stale_cleanup"])
+    async def test_late_setup_failure_rolls_back(
+        self, hass, mock_config_entry_v2, mock_evon_api_class, ws_client, failing_step
+    ):
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.config_entries import ConfigEntryState
+        from pytest_homeassistant.common import MockConfigEntry
+
+        options = dict(mock_config_entry_v2.options)
+        options["http_only"] = False  # the WebSocket is started before the failing step
+        entry = MockConfigEntry(
+            domain="evon",
+            title=mock_config_entry_v2.title,
+            data=dict(mock_config_entry_v2.data),
+            options=options,
+            entry_id=mock_config_entry_v2.entry_id,
+        )
+        entry.add_to_hass(hass)
+
+        with ExitStack() as stack:
+            if failing_step == "recordings_dir":
+                stack.enter_context(
+                    patch(
+                        "custom_components.evon.recordings.prepare_recordings_dir",
+                        side_effect=OSError("read-only file system"),
+                    )
+                )
+            else:
+                stack.enter_context(
+                    patch(
+                        "custom_components.evon._async_cleanup_stale_entities",
+                        AsyncMock(side_effect=RuntimeError("registry error")),
+                    )
+                )
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        # The WebSocket that was started must have been stopped again ...
+        ws_client.start.assert_awaited_once()
+        ws_client.stop.assert_awaited()
+        # ... and the services must not see a dead entry.
+        assert entry.entry_id not in hass.data.get("evon", {})
+        assert not hass.services.has_service("evon", SERVICE_REFRESH)
+        # Platforms forwarded before the failure must not keep entities.
+        for entity_id in hass.states.async_entity_ids("light"):
+            state = hass.states.get(entity_id)
+            assert state.state == "unavailable", entity_id
+            assert state.attributes.get("restored") is True, entity_id

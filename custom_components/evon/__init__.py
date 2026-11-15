@@ -313,6 +313,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         "last_data": dict(entry.data),
     }
 
+    try:
+        await _async_finish_setup(hass, entry, coordinator, configuration_url, use_websocket)
+    except Exception:
+        # Roll back what is already running: HA only runs the entry's on-unload
+        # callbacks after a failed setup, which neither stops the WebSocket nor
+        # removes the hass.data entry the services iterate over.
+        await _async_rollback_setup(hass, entry, coordinator, api)
+        raise
+
+
+async def _async_finish_setup(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: EvonDataUpdateCoordinator,
+    configuration_url: str,
+    use_websocket: bool,
+) -> None:
+    """Run the setup steps that follow the first refresh (see async_setup_entry)."""
     # Weather station: poll-only, read on its own short timer (see coordinator)
     coordinator.async_start_weather_polling()
 
@@ -617,6 +635,55 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     # Stop polling and the WebSocket on HA shutdown (entries are not unloaded then)
     entry.async_on_unload(_async_register_hass_stop(hass, coordinator))
+
+
+async def _async_rollback_setup(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: EvonDataUpdateCoordinator,
+    api: EvonApi,
+) -> None:
+    """Undo a setup that failed after the first refresh (SETUP-1).
+
+    Each step is best-effort so the original exception is the one HA reports.
+    """
+    try:
+        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Unloading platforms after a failed setup failed", exc_info=True)
+    try:
+        await coordinator.async_shutdown()
+        await coordinator.async_shutdown_websocket()
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Stopping the WebSocket after a failed setup failed", exc_info=True)
+    try:
+        await api.close()
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Closing the API after a failed setup failed", exc_info=True)
+    domain_data = hass.data.get(DOMAIN, {})
+    domain_data.pop(entry.entry_id, None)
+    if not domain_data:
+        _async_remove_services(hass)
+
+
+@callback
+def _async_remove_services(hass: HomeAssistant) -> None:
+    """Unregister every Evon service (when no entry is left)."""
+    for service_name in (
+        SERVICE_REFRESH,
+        SERVICE_RECONNECT_WEBSOCKET,
+        SERVICE_SET_HOME_STATE,
+        SERVICE_SET_SEASON_MODE,
+        SERVICE_ALL_LIGHTS_OFF,
+        SERVICE_ALL_BLINDS_CLOSE,
+        SERVICE_ALL_BLINDS_OPEN,
+        SERVICE_ALL_CLIMATE_COMFORT,
+        SERVICE_ALL_CLIMATE_ECO,
+        SERVICE_ALL_CLIMATE_AWAY,
+        SERVICE_START_RECORDING,
+        SERVICE_STOP_RECORDING,
+    ):
+        hass.services.async_remove(DOMAIN, service_name)
 
 
 def _extract_instance_id_from_unique_id(unique_id: str, entry_id: str) -> str | None:
@@ -943,21 +1010,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
         # Unregister services when the last config entry is unloaded
         if not hass.data[DOMAIN]:
-            for service_name in (
-                SERVICE_REFRESH,
-                SERVICE_RECONNECT_WEBSOCKET,
-                SERVICE_SET_HOME_STATE,
-                SERVICE_SET_SEASON_MODE,
-                SERVICE_ALL_LIGHTS_OFF,
-                SERVICE_ALL_BLINDS_CLOSE,
-                SERVICE_ALL_BLINDS_OPEN,
-                SERVICE_ALL_CLIMATE_COMFORT,
-                SERVICE_ALL_CLIMATE_ECO,
-                SERVICE_ALL_CLIMATE_AWAY,
-                SERVICE_START_RECORDING,
-                SERVICE_STOP_RECORDING,
-            ):
-                hass.services.async_remove(DOMAIN, service_name)
+            _async_remove_services(hass)
             _LOGGER.debug("Unregistered all Evon services (last entry removed)")
 
 
