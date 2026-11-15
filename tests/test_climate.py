@@ -340,16 +340,17 @@ async def test_climate_humidity(hass, mock_config_entry_v2, mock_evon_api_class)
 
 
 @pytest.mark.asyncio
-async def test_climate_hvac_mode_off_when_not_on(hass, mock_config_entry_v2, mock_evon_api_class):
-    """Test that hvac_mode is 'off' when IsOn is False."""
+async def test_climate_hvac_mode_heat_and_idle_when_not_on(hass, mock_config_entry_v2, mock_evon_api_class):
+    """IsOn=False only means the valve is closed: an eco room is still in HEAT, idle (CTRL-5)."""
     mock_config_entry_v2.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
     await hass.async_block_till_done()
 
-    # sensor_temp_1 (Bedroom Climate) has IsOn=False in mock data
+    # sensor_temp_1 (Bedroom Climate) has IsOn=False and ModeSaved 3 (eco) in mock data
     state = hass.states.get("climate.bedroom_climate")
     assert state is not None
-    assert state.state == "off"
+    assert state.state == "heat"
+    assert state.attributes.get("hvac_action") == "idle"
 
 
 @pytest.mark.asyncio
@@ -829,3 +830,92 @@ class TestClimatePresetComparisonClear:
         climate._handle_coordinator_update()
         assert climate._optimistic_preset is None
         assert climate.preset_mode == "eco"
+
+
+class TestClimateHvacModeFollowsPreset:
+    """HVAC mode is what the integration writes (a preset); IsOn is only the valve (CTRL-5).
+
+    The controller opens the valve by itself when the room is ~1 °C (HysteresisHeat /
+    HysteresisCool) off the preset's target, so IsOn is False most of the time — verified
+    on the reference system (2026-11-15: 0 of 15 139 states in two weeks had IsOn true).
+    """
+
+    @pytest.mark.parametrize(
+        ("is_cooling", "mode_saved", "is_on", "mode", "action"),
+        [
+            (False, 4, False, "heat", "idle"),
+            (False, 3, False, "heat", "idle"),
+            (False, 4, True, "heat", "heating"),
+            (False, 2, False, "off", "off"),
+            (False, 2, True, "off", "heating"),  # freeze protection is heating
+            (True, 7, False, "cool", "idle"),
+            (True, 6, True, "cool", "cooling"),
+            (True, 5, False, "off", "off"),
+            (True, 5, True, "off", "cooling"),  # heat protection is cooling
+        ],
+    )
+    def test_mode_from_preset_action_from_is_on(self, is_cooling, mode_saved, is_on, mode, action):
+        climate = _make_climate({**_CLIMATE_DATA, "is_cooling": is_cooling, "mode_saved": mode_saved, "is_on": is_on})
+
+        assert climate.hvac_mode == mode
+        assert climate.hvac_action == action
+        assert climate.hvac_mode in climate.hvac_modes
+
+    @pytest.mark.asyncio
+    async def test_off_is_confirmed_by_away_preset_while_valve_stays_open(self):
+        from homeassistant.components.climate import HVACMode
+
+        climate = _make_climate({**_CLIMATE_DATA, "mode_saved": 4, "is_on": True})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_hvac_mode(HVACMode.OFF)
+
+        _report(climate, mode_saved=2, is_on=True)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_hvac_mode is None
+        assert climate._optimistic_state_set_at is None
+        assert climate.hvac_mode == HVACMode.OFF
+
+    @pytest.mark.asyncio
+    async def test_heat_is_confirmed_by_comfort_preset_while_valve_stays_closed(self):
+        from homeassistant.components.climate import HVACMode
+
+        climate = _make_climate({**_CLIMATE_DATA, "mode_saved": 2, "is_on": False})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_hvac_mode(HVACMode.HEAT)
+
+        _report(climate, mode_saved=4, is_on=False)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_hvac_mode is None
+        assert climate._optimistic_state_set_at is None
+        assert climate.hvac_mode == HVACMode.HEAT
+
+    @pytest.mark.asyncio
+    async def test_cool_in_heating_season_is_confirmed_by_comfort(self):
+        """HEAT and COOL both write comfort; the season decides which one is shown."""
+        from homeassistant.components.climate import HVACMode
+
+        climate = _make_climate({**_CLIMATE_DATA, "mode_saved": 2, "cooling_enabled": True})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_hvac_mode(HVACMode.COOL)
+
+        _report(climate, mode_saved=4)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_hvac_mode is None
+        assert climate.hvac_mode == HVACMode.HEAT
+
+    @pytest.mark.asyncio
+    async def test_off_not_confirmed_while_preset_is_still_comfort(self):
+        from homeassistant.components.climate import HVACMode
+
+        climate = _make_climate({**_CLIMATE_DATA, "mode_saved": 4, "is_on": False})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_hvac_mode(HVACMode.OFF)
+
+        _report(climate, mode_saved=4, is_on=False)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_hvac_mode == HVACMode.OFF
+        assert climate.hvac_mode == HVACMode.OFF

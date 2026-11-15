@@ -128,6 +128,11 @@ Check these before updating:
   temperature like 21.3 °C is confirmed instead of being shown as pending; `climate.set_temperature`
   honours an `hvac_mode` passed with it; the cooling mode is always offered while the room
   reports cooling; min/max temperature never disappear when data is missing.
+- **Thermostats always showed "Off".** The HVAC mode followed the valve (whether the room
+  is heating at this moment), so a room at its target temperature — most of the time — was
+  shown as Off. The mode now follows the preset: Heat or Cool (by the season) for Comfort and
+  Eco, Off for Away. The activity shows Idle instead of Off while the valve is closed, and
+  choosing Off/Heat in Home Assistant is no longer reverted after 30 seconds.
 - **Doorbell rang after a reload.** The doorbell event fired for a ring that was already
   latched when the integration started or the intercom reappeared.
 - **Camera recordings.** Starting a recording twice in quick succession (double click,

@@ -250,7 +250,8 @@ For local connections:
 ### Climate
 
 - Target temperature control with min/max limits
-- Activity display: shows whether the room is currently Heating, Cooling or Off
+- Mode: **Heat** or **Cool** (following the season) while a Comfort or Eco preset is active, **Off** in the Away/protection preset
+- Activity display: shows whether the room is currently Heating, Cooling or Idle (target reached)
 - Current humidity display (if sensor available in the room)
 - Presets:
   - **Comfort** - Normal comfortable temperature

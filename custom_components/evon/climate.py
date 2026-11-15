@@ -140,36 +140,44 @@ class EvonClimate(EvonEntity, ClimateEntity):
         data = self._get_data()
         if not data:
             return HVACMode.OFF
-
-        # Check if climate is actively running
-        is_on = data.get("is_on", False)
-        if not is_on:
-            return HVACMode.OFF
-
-        # Check if in cooling or heating mode
-        is_cooling = data.get("is_cooling", False)
-        if is_cooling:
-            return HVACMode.COOL
-        return HVACMode.HEAT
+        return self._reported_hvac_mode(data)
 
     @property
     def hvac_action(self) -> HVACAction | None:
-        """Return the current running hvac action (heating, cooling, off).
+        """Return what the room is doing right now (heating, cooling, idle, off).
 
-        This indicates whether the climate system is actively heating/cooling
-        or off. Based on Evon's IsOn and CoolingMode properties.
+        IsOn is the valve output: the controller opens it on its own when the room
+        drifts past the preset's target by its hysteresis (~1 °C). A closed valve
+        is IDLE while a comfort/eco preset is active and OFF in the protection preset.
         """
         data = self._get_data()
         if not data:
             return None
 
-        is_on = data.get("is_on", False)
-        if not is_on:
+        if data.get("is_on", False):
+            return HVACAction.COOLING if data.get("is_cooling", False) else HVACAction.HEATING
+        if self._reported_hvac_mode(data) == HVACMode.OFF:
             return HVACAction.OFF
+        return HVACAction.IDLE
 
-        # Actively heating or cooling based on per-device mode
-        is_cooling = data.get("is_cooling", False)
-        return HVACAction.COOLING if is_cooling else HVACAction.HEATING
+    @staticmethod
+    def _reported_preset(data: dict[str, Any]) -> str:
+        """Return the preset the device reports (ModeSaved/MainState, per season)."""
+        mode_saved = data.get("mode_saved", 4)
+        preset_map = EVON_PRESET_COOLING if data.get("is_cooling", False) else EVON_PRESET_HEATING
+        return preset_map.get(mode_saved, CLIMATE_PRESET_COMFORT)
+
+    @classmethod
+    def _reported_hvac_mode(cls, data: dict[str, Any]) -> HVACMode:
+        """Return the HVAC mode the device reports.
+
+        Derived from the preset, because that is what async_set_hvac_mode writes:
+        OFF = the away (freeze/heat protection) preset, anything else HEAT or COOL
+        by the season. Not from IsOn — that is only the valve (see hvac_action).
+        """
+        if cls._reported_preset(data) == CLIMATE_PRESET_AWAY:
+            return HVACMode.OFF
+        return HVACMode.COOL if data.get("is_cooling", False) else HVACMode.HEAT
 
     current_humidity = EntityData("humidity", transform=lambda v: int(v) if v is not None else None)
 
@@ -234,15 +242,8 @@ class EvonClimate(EvonEntity, ClimateEntity):
         data = self._get_data()
         if not data:
             return CLIMATE_PRESET_COMFORT
-
-        mode_saved = data.get("mode_saved", 4)
-
-        # Use per-device is_cooling (from CoolingMode property) for consistency
-        # with hvac_mode/hvac_action which also use per-device state
-        is_cooling = data.get("is_cooling", False)
-        if is_cooling:
-            return EVON_PRESET_COOLING.get(mode_saved, CLIMATE_PRESET_COMFORT)
-        return EVON_PRESET_HEATING.get(mode_saved, CLIMATE_PRESET_COMFORT)
+        # Per-device is_cooling (CoolingMode), like hvac_mode/hvac_action
+        return self._reported_preset(data)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -381,14 +382,7 @@ class EvonClimate(EvonEntity, ClimateEntity):
             all_cleared = True
 
             if self._optimistic_preset is not None:
-                mode_saved = data.get("mode_saved", 4)
-                # Use per-device is_cooling for consistency
-                is_cooling = data.get("is_cooling", False)
-                if is_cooling:
-                    actual_preset = EVON_PRESET_COOLING.get(mode_saved, CLIMATE_PRESET_COMFORT)
-                else:
-                    actual_preset = EVON_PRESET_HEATING.get(mode_saved, CLIMATE_PRESET_COMFORT)
-                if actual_preset == self._optimistic_preset:
+                if self._reported_preset(data) == self._optimistic_preset:
                     self._optimistic_preset = None
                 else:
                     all_cleared = False
@@ -404,16 +398,10 @@ class EvonClimate(EvonEntity, ClimateEntity):
                     all_cleared = False
 
             if self._optimistic_hvac_mode is not None:
-                # Determine actual HVAC mode from coordinator data
-                is_on = data.get("is_on", False)
-                if not is_on:
-                    actual_hvac_mode = HVACMode.OFF
-                elif data.get("is_cooling", False):
-                    actual_hvac_mode = HVACMode.COOL
-                else:
-                    actual_hvac_mode = HVACMode.HEAT
-
-                if actual_hvac_mode == self._optimistic_hvac_mode:
+                # HEAT and COOL both write the comfort preset and the season decides
+                # which one the device reports, so only "off or not" is compared.
+                reported_off = self._reported_hvac_mode(data) == HVACMode.OFF
+                if reported_off == (self._optimistic_hvac_mode == HVACMode.OFF):
                     self._optimistic_hvac_mode = None
                 else:
                     all_cleared = False

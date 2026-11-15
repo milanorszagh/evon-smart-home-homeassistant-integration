@@ -116,6 +116,10 @@ Note: Home Assistant uses the inverse (0=closed, 100=open), so conversion is nee
 
 The **Season Mode** controls whether the entire house is in heating (winter) or cooling (summer) mode.
 
+> **Centrally managed buildings:** on the reference system (a high-rise with ~340 apartments) a
+> write to `IsCool` is accepted but the controller switches back to the building's central
+> setting. Keep the select writable anyway — on a single-house installation it is the real switch.
+
 **API Endpoint:**
 ```
 PUT /api/instances/Base.ehThermostat/IsCool
@@ -193,15 +197,30 @@ else:
 
 ### Climate Status (Per-Room Activity) - READ-ONLY
 
-`hvac_action` reports what the room's climate system is doing. It is **read-only** and derived in `climate.py` (`hvac_action` property) from two Evon properties that the climate processor (`coordinator/processors/climate.py`) exposes as `is_on` ← `IsOn` and `is_cooling` ← `CoolingMode`:
+**`IsOn` is the valve output, not "the room's climate is switched on".** The controller opens the
+heating/cooling valve by itself when the room drifts past the preset's target by its hysteresis
+(`HysteresisHeat` / `HysteresisCool`, 1 °C on the reference system) and closes it again; nothing
+the integration writes sets `IsOn`. On the reference system no room reported `IsOn` true in two
+weeks of November 2026 (rooms above their targets), so an `IsOn`-derived mode showed every
+thermostat as **Off** permanently (fixed in 1.25.0, CTRL-5).
 
-| `IsOn` | `CoolingMode` | `hvac_action` |
-|--------|---------------|---------------|
-| `false` | any | `off` (`HVACAction.OFF`) |
-| `true` | `false` | `heating` |
-| `true` | `true` | `cooling` |
+`hvac_mode` therefore follows the **preset** — the thing `async_set_hvac_mode()` writes
+(`_reported_hvac_mode()` in `climate.py`): the away preset (freeze/heat protection, written for
+`HVACMode.OFF`) is `off`, comfort and eco are `heat` or `cool` by `CoolingMode` (the season). An
+optimistic HVAC mode is confirmed when the reported preset is / is not away — HEAT and COOL both
+write comfort, the season decides which one is shown.
 
-There is **no `idle`** state — the entity only distinguishes off (`IsOn` false) from heating/cooling (`IsOn` true, split by `CoolingMode`, which mirrors the global Season Mode). It returns `None` only when the entity has no coordinator data.
+`hvac_action` reports what the room is doing right now. It is **read-only**, derived from
+`is_on` ← `IsOn` and `is_cooling` ← `CoolingMode` (climate processor) plus the mode above:
+
+| `IsOn` | preset | `hvac_action` |
+|--------|--------|---------------|
+| `true` | any | `heating` / `cooling` (by `CoolingMode`; also in away = freeze/heat protection active) |
+| `false` | comfort / eco | `idle` |
+| `false` | away | `off` |
+
+It returns `None` only when the entity has no coordinator data. The history graph shades the
+heating/cooling periods from `hvac_action`, so keep `IsOn` there.
 
 ### Bathroom Radiators - SwitchOneTime ON, Switch (toggle) OFF
 
