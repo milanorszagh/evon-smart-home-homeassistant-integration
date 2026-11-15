@@ -505,7 +505,9 @@ class TestButtonPressDetection:
 
         mock_timer.cancel.assert_called()
 
-        callback.assert_called_once_with("btn1", entity_data, "long_press")
+        # The click before the hold is reported first, then the long press; the
+        # pending click timer is cancelled so it cannot fire a second time.
+        assert [c.args[2] for c in callback.call_args_list] == ["single_press", "long_press"]
 
     def test_cow_relookup_in_timeout(self):
         """Timeout with different entity_data should use the provided data."""
@@ -630,9 +632,14 @@ class TestButtonPressDetection:
             mock_time.return_value = 0.55
             detector.handle_event("btn1", entity_data, False)
 
-        # All timer calls should use 1.4s delay
-        for call in scheduler.call_args_list:
-            assert call[0][0] == 1.4
+        # Every click-decision timer uses the configured 1.4 s delay (the only other
+        # timer is the lost-release fallback armed by the second press-down).
+        from custom_components.evon.coordinator.button_press import STALE_PRESS_TIMEOUT
+
+        delays = [call[0][0] for call in scheduler.call_args_list]
+        assert delays[-1] == 1.4
+        assert all(d in (1.4, STALE_PRESS_TIMEOUT) for d in delays)
+        assert delays.count(1.4) == 2
 
         detector.timeout("btn1", entity_data)
         callback.assert_called_once_with("btn1", entity_data, "double_press")
