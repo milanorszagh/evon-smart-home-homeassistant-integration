@@ -8,7 +8,8 @@
 > brightness=0 when off, and the 5 s post-command quiesce/recheck
 > (`POST_COMMAND_QUIESCE_PERIOD`, v1.22.0) that replaced the earlier always-refresh
 > on light/switch commands. Release-level history is in `CHANGELOG.md`.
-> Suite size when this file was last updated (v1.23.0): 1337 Python tests, 23 MCP tests.
+> Suite size when this file was last updated (1.25.0 review, 2026-11-15): 1895 Python tests, 91 Node tests
+> (MCP server + Lovelace card); at v1.23.0 it was 1337 / 23.
 
 Deep code analysis performed on 2026-02-13 identified **74 issues** across the
 Python HA integration (18), TypeScript MCP server (27), and Tests/CI (29).
@@ -59,8 +60,8 @@ organized by severity and category.
 | 34 | TS | Apply `sanitizeId` consistently across all tool and resource handlers (T-M4, T-M5) |
 | 35 | TS | Parallelize on+brightness commands in `wsControlLight` (T-M6) |
 | 36 | TS | Add shared instances cache to reduce redundant `getInstances()` calls (T-M7) |
-| 37 | TS | Replace password encoding heuristic with explicit configuration (T-M8) |
-| 38 | TS | Add method allowlist and confirmation for `call_method` tool (T-M9) |
+| 37 | TS | Add explicit `EVON_PASSWORD_ENCODED` override for the password-encoding heuristic (T-M8) |
+| 38 | TS | Add method allowlist for `call_method` tool (T-M9; per device kind since 1.25.0, no confirmation step) |
 | 39 | TS | Fix `filterClimateDevices` to use exact match instead of substring (T-M10) |
 | 40 | TS | Add semantic validation for method names beyond path traversal (T-L6) |
 | 41 | TS | Add mutual exclusion lock for bathroom radiator toggle actions (T-L7) |
@@ -269,9 +270,10 @@ The backlog sweep addressed all actionable issues across eight major tasks:
 
 The only remaining work is:
 
-1. **C-H7** (Deferred): Resolving ~100 mypy type errors - tracked as a standalone effort.
+1. **C-H7** (Deferred): Resolving ~120 mypy type errors - tracked as a standalone effort.
    Was 83 under mypy 1.x; re-measured at 85 after the v1.22.0 bump to mypy 2.3.0 /
-   HA 2026.8.0, and at 100 at v1.23.0 under mypy 2.4.0 / HA 2026.10.1 (the count
+   HA 2026.8.0, at 100 at v1.23.0 under mypy 2.4.0 / HA 2026.10.1, and at 120 (in 19
+   files) during the 1.25.0 review under mypy 2.4.1 / HA 2026.11.1 (the count
    drifts with HA's own typing, not with our code). Dominant categories at the 85
    measurement: 43 `union-attr` (mostly `EvonApi | None` not narrowed before use)
    and 22 `no-any-return`.
