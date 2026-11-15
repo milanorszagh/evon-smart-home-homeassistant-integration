@@ -827,6 +827,17 @@ class TestAirQualityProcessor:
 class TestSmartMeterProcessor:
     """Tests for smart meter data processor."""
 
+    def test_missing_energy_is_unknown_not_zero(self):
+        """COORD-16: `energy` feeds a total_increasing sensor; reporting 0 for a
+        payload without `Energy` looks like a meter reset to HA (double counting
+        in the Energy dashboard). Missing must stay unknown."""
+        from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
+
+        instances = [{"ID": "meter_1", "ClassName": "Energy.SmartMeter", "Name": "Meter", "Group": ""}]
+        meters = process_smart_meters({"meter_1": {"PowerActual": 100}}, instances, lambda g: "")
+
+        assert meters[0]["energy"] is None
+
     def test_process_smart_meters(self):
         """Test smart meter processor extracts data correctly."""
         from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
