@@ -128,7 +128,11 @@ export async function apiRequest<T>(
       `Unexpected response shape from ${endpoint}: expected an object or array, got ${typeof json}`
     );
   }
-  if (!Array.isArray(json) && !("data" in json) && !("statusCode" in json)) {
+  if (Array.isArray(json)) {
+    // Every caller reads `.data`; wrap a bare list instead of returning `undefined` there.
+    return { statusCode: response.status, statusText: response.statusText, data: json as T };
+  }
+  if (!("data" in json) && !("statusCode" in json)) {
     throw new Error(
       `Unexpected response shape from ${endpoint}: missing expected properties (data, statusCode)`
     );

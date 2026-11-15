@@ -91,6 +91,9 @@ export async function getInstances(): Promise<EvonInstance[]> {
     return instancesCache;
   }
   const result = await apiRequest<EvonInstance[]>("/instances");
+  if (!Array.isArray(result.data)) {
+    throw new Error("Unexpected response shape from /instances: data is not a list");
+  }
   instancesCache = result.data;
   instancesCacheTime = now;
   return instancesCache;

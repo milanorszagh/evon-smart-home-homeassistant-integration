@@ -65,3 +65,35 @@ test("requireDevice refuses intercom sub-instances, wrong kinds, templates and u
     global.fetch = originalFetch;
   }
 });
+
+async function withInstancesReply(body, fn) {
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).endsWith("/login")) {
+      return new Response("", { status: 200, headers: { "x-elocs-token": "t" } });
+    }
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const helpers = await import(HELPERS_URL + `?v=${Date.now()}-${Math.random()}`);
+    await fn(helpers);
+  } finally {
+    global.fetch = originalFetch;
+  }
+}
+
+test("getInstances rejects a reply without a data array with a clear error (MCP-6)", async () => {
+  for (const body of [{ statusCode: 200, statusText: "OK" }, { statusCode: 200, data: { not: "a list" } }]) {
+    await withInstancesReply(body, async ({ getInstances, fetchLightsWithState }) => {
+      await assert.rejects(getInstances(), /Unexpected response shape from \/instances/);
+      await assert.rejects(fetchLightsWithState(), /Unexpected response shape from \/instances/);
+    });
+  }
+});
+
+test("getInstances accepts a bare JSON array as the instance list", async () => {
+  const list = [{ ID: "SC1_M01.Light3", ClassName: "SmartCOM.Light.LightDim", Name: "Kitchen", Group: "" }];
+  await withInstancesReply(list, async ({ getInstances }) => {
+    assert.deepEqual(await getInstances(), list);
+  });
+});
