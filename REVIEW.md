@@ -77,7 +77,7 @@ test gaps) are kept in `review/`:
 | [review/audit_i18n.md](review/audit_i18n.md) | `strings.json`, 10 locales, `services.yaml`, card strings | I18N-1…50 |
 | [review/audit_docs.md](review/audit_docs.md) | all docs, comments, `.env.example` | DOC-1…28 |
 | [review/audit_history.md](review/audit_history.md) | full git log (398 commits) | churn, trends, verdict |
-| review/audit_mutation.md | mutation spot-check (~30 mutants) | MUT-n (pending) |
+| [review/audit_mutation.md](review/audit_mutation.md) | mutation spot-check, 50 mutants on origin/main 2995962 (same logic) | 40 killed, 10 survived |
 
 ### Repository / CI (reviewed directly)
 
