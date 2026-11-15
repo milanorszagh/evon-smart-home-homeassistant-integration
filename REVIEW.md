@@ -229,7 +229,7 @@ TQ-CTRL-5); no test was skipped or weakened to make the suite pass.
 
 | Check | Baseline (d2726fc) | Final (HEAD) |
 |---|---|---|
-| `pytest` ×3 | 1532 passed | **1898 passed ×3** (42–44 s each, no flakes); 1917 after the follow-up fixes |
+| `pytest` ×3 | 1532 passed | **1898 passed ×3** (42–44 s each, no flakes); 1904 after the follow-up fixes (CTRL-5 reverted) |
 | Coverage line+branch | 84.9 % | **93.2 %** |
 | `ruff check` / `format --check` | clean | clean |
 | eslint / tsc | clean | clean |
@@ -310,7 +310,7 @@ unreachable `> 65535` port check was removed — `urlparse` already rejects it).
 - Anything requiring the live controller (hardware behaviour of group blinds, `IsOn`
   semantics, initial values on subscribe): out of scope by design.
 
-## Follow-up with the maintainer (2026-11-15) — live checks and three more fixes
+## Follow-up with the maintainer (2026-11-15) — live checks and two more fixes
 
 The maintainer explained the climate semantics (`IsOn` = heating/cooling currently running,
 decided by the controller around the target; Season Mode writes are reverted by the building's
@@ -320,13 +320,13 @@ no undocumented RPC was sent.
 
 | Finding | Live evidence | Result | Commit |
 |---|---|---|---|
-| CTRL-5 | 0 of 15 139 recorded states of `climate.raumklima_zi2` (2 weeks) and 0 of 7 291 of `climate.raumklima_wz` had `IsOn` true, so every thermostat showed **Off** permanently; controller: `HysteresisHeat`/`HysteresisCool` = 1 | `hvac_mode` follows the preset (away = off, comfort/eco = heat/cool by season), `hvac_action` idle for a closed valve. Supersedes the 2026-07 won't-fix RV-D2 — **drop the commit if that decision still stands** | e6d3161 |
+| CTRL-5 | History 1–15 Nov: `heating` part of the time in Bad 1, Bad 2, Zi3, Zi1, never in WZ/Zi2. (A first check of only Zi2/WZ wrongly suggested `IsOn` was never true.) | Fixed in e6d3161 (mode from preset), then **reverted** (834478a) at the maintainer's request: the Off/Heat mode tile works as the heating indicator they use, the 30 s revert only affects the HVAC-mode selector (presets are used instead), and Away is a normal target temperature that can heat, so "Away = Off" was wrong too. Stays won't-fix (RV-D2) | e6d3161 → reverted |
 | CTRL-7 | No colour-temperature light on the reference system — not testable | Fixed by HA contract (`light.turn_on` must switch the light on); an already-lit light gets no extra `SwitchOn` | df1431e |
 | COORD-2 | Journal: after each (re)subscribe (2026-11-14 21:55, 22:27, 2026-11-15 03:50) **all 34 buttons** fired `single_press` ~0.5 s after the reply; the initial values arrive between `RegisterValuesChanged` and its reply | Snapshot values are stored but not fed to the press detector (`EvonWsClient.receiving_initial_values`) | b24db1f |
 | CTRL-1 | The only group `BlindGroup2038` "Beschattung zentral" contains all 7 blinds incl. the master bedroom → `Base.bBlind.*All` is equivalent here; `<group>.Open` could not be tried without moving that blind | Still open (Needs decision) | — |
 
 Deployed to the live HA (2026.11.1) at 08:18 after backing up the installed 1.24.0 to
-`/config/evon_backup_1.24.0`: all six thermostats show Heat / Idle / Eco; after the restart and
+`/config/evon_backup_1.24.0`: all six thermostats showed Heat / Idle / Eco (CTRL-5, later reverted; redeployed 09:00 — back to Off/off/Eco as in 1.24.0, again 34 snapshot values ignored, 0 button events, no errors); after the restart and
 after `evon.reconnect_websocket` the journal shows 34 × "Ignoring initial IsOn" and **0** button
 events; `climate.set_hvac_mode off` on Zi1 stayed Off/away past 40 s (ModeSaved 2 on the
 controller), restored to Eco afterwards; no errors. Not verified: a real physical press after
@@ -344,6 +344,7 @@ the fix (needs a person at a wall button).
 
 | ID | Item | Why not fixed directly |
 |---|---|---|
+| CTRL-5 | HVAC mode follows `IsOn`, so the HVAC-mode selector's choice reverts after 30 s | Won't fix (maintainer, 2026-07 and again 2026-11-15): the mode tile doubles as the heating indicator; presets are the intended control |
 | CTRL-1 | Blind-group open/close/stop use `Base.bBlind.*All` (moves every blind) while position/tilt target the group | Correct target depends on hardware behaviour of `<group>.Open`; on the reference system the only group contains every blind (incl. the partly broken master-bedroom one), so the current behaviour is equivalent there and `<group>.Open` could not be tried. Group members are listed in the group's `ConnectedBlinds` |
 | COORD-9 | `energy_today` lags ≤1 h (hourly statistics) and is `None` 00:00–01:00 | Changing it alters values existing users' dashboards show (Architecture Decision 5) |
 | COORD-20 | Cached data is served forever once the controller is down | Product decision (stale-but-available vs unavailable) |

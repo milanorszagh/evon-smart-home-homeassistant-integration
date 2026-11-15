@@ -116,6 +116,10 @@ Note: Home Assistant uses the inverse (0=closed, 100=open), so conversion is nee
 
 The **Season Mode** controls whether the entire house is in heating (winter) or cooling (summer) mode.
 
+> **Centrally managed buildings:** on the reference system (a high-rise with ~340 apartments) a
+> write to `IsCool` is accepted but the controller switches back to the building's central
+> setting. Keep the select writable anyway — on a single-house installation it is the real switch.
+
 **API Endpoint:**
 ```
 PUT /api/instances/Base.ehThermostat/IsCool
@@ -951,7 +955,7 @@ Resources (`evon://lights`, `evon://blinds`, `evon://climate`, `evon://home_stat
 
 ## Unit Tests
 
-Tests are in the `tests/` directory (1917 tests at the 1.25.0 review), plus 92 Node tests in `tests-mcp/` (MCP server and Lovelace card):
+Tests are in the `tests/` directory (1904 tests at the 1.25.0 review), plus 92 Node tests in `tests-mcp/` (MCP server and Lovelace card):
 
 **Platform tests:**
 - `test_light.py` - Light entity tests
