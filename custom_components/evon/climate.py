@@ -87,7 +87,6 @@ class EvonClimate(EvonEntity, ClimateEntity):
     # target vs current temperature. HVACMode.OFF maps to freeze protection mode
     # (a low target temp), not a real power off. Without the flags, HA correctly
     # won't offer climate.turn_on/turn_off/toggle services for this entity.
-    _enable_turn_on_off_backwards_compat = False
 
     def __init__(
         self,
