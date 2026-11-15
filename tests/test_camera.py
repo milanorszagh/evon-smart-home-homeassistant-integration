@@ -157,6 +157,11 @@ class TestEvonCamera:
         view is open. The overlay reads the live state, so history is not needed."""
         assert "image_last_updated" in EvonCamera._unrecorded_attributes
 
+    def test_recording_progress_is_not_recorded(self):
+        """Regression (MEDIA-4): duration/frames change on every state write while
+        recording; each change stored a new attribute row repeating the lists."""
+        assert {"recording_duration", "recording_frames"} <= EvonCamera._unrecorded_attributes
+
     def test_image_last_updated_in_attributes(self):
         """The captured-at time of the current frame is exposed as ISO."""
         from datetime import UTC, datetime

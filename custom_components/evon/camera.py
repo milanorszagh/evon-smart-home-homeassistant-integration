@@ -63,9 +63,10 @@ class EvonCamera(EvonEntity, Camera):
 
     _attr_supported_features = CameraEntityFeature.ON_OFF
     _entity_type = ENTITY_TYPE_CAMERAS
-    # Changes with every frame while a live view is open; keep it out of the
-    # recorder so the other (large, otherwise unchanged) attributes deduplicate.
-    _unrecorded_attributes = frozenset({"image_last_updated"})
+    # Change with every frame while a live view is open / with every state write
+    # while recording; keep them out of the recorder so the other (large,
+    # otherwise unchanged) attributes deduplicate.
+    _unrecorded_attributes = frozenset({"image_last_updated", "recording_duration", "recording_frames"})
 
     def __init__(
         self,
