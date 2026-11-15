@@ -57,6 +57,7 @@ from ..const import (
     POLL_DETAIL_MAX_IN_FLIGHT,
     REPAIR_CONNECTION_FAILED,
     REPAIR_WEBSOCKET_DISCONNECTED,
+    STALE_DATA_UNAVAILABLE_AFTER,
     WEATHER_POLL_INTERVAL,
     WEATHER_REDISCOVERY_INTERVAL,
     WS_POLL_INTERVAL,
@@ -153,6 +154,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._consecutive_failures = 0
         self._repair_created = False
         self._last_successful_data: dict[str, Any] | None = None
+        # time.monotonic() up to which _last_successful_data is known to be fresh:
+        # the last successful poll, or the last moment the WebSocket was connected
+        # (its pushes keep the data current). A failing poll serves the cache only
+        # while this is younger than STALE_DATA_UNAVAILABLE_AFTER.
+        self._data_fresh_at: float | None = None
         self._base_scan_interval = scan_interval
 
         # Energy statistics failure tracking
@@ -429,6 +435,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Cache successful data for use during transient failures
             self._last_successful_data = result
+            self._data_fresh_at = time.monotonic()
 
             # Import energy statistics for smart meters (backfill historical data).
             # force=False so the MIN_IMPORT_INTERVAL (1h) rate limit applies: the
@@ -498,23 +505,25 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._consecutive_failures,
             )
 
-        # Return cached data for transient failures to keep entities available
-        # Only raise UpdateFailed after threshold is reached AND no cached data
-        if self._consecutive_failures < CONNECTION_FAILURE_THRESHOLD and self._last_successful_data:
-            _LOGGER.info(
-                "Returning cached data due to transient API failure (failure %d/%d)",
-                self._consecutive_failures,
-                CONNECTION_FAILURE_THRESHOLD,
-            )
-            return self._last_successful_data
-
-        # Even after threshold, prefer cached data over unavailable entities
         if self._last_successful_data:
+            if self._ws_connected:
+                # The WebSocket pushes keep the cached data current.
+                self._data_fresh_at = time.monotonic()
+            stale_for = time.monotonic() - self._data_fresh_at if self._data_fresh_at is not None else 0.0
+            if stale_for < STALE_DATA_UNAVAILABLE_AFTER:
+                # Transient failure: keep entities available on the cached data.
+                _LOGGER.info(
+                    "Returning cached data after API failure %d (no fresh data for %.0f s)",
+                    self._consecutive_failures,
+                    stale_for,
+                )
+                return self._last_successful_data
             _LOGGER.warning(
-                "Returning stale cached data after %d consecutive failures",
-                self._consecutive_failures,
+                "No successful poll for %.0f s (limit %d s); marking Evon entities unavailable",
+                stale_for,
+                STALE_DATA_UNAVAILABLE_AFTER,
             )
-            return self._last_successful_data
+            raise UpdateFailed(f"Evon unreachable for {stale_for:.0f} s: {err}") from err
 
         # No cached data available - entities will become unavailable
         raise UpdateFailed(f"Error communicating with Evon API: {err}") from err
@@ -1026,6 +1035,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Args:
             connected: Whether the WebSocket is now connected.
         """
+        if self._ws_connected and not connected and self._last_successful_data is not None:
+            # WS pushes kept the cached data fresh until now: the stale window starts here.
+            self._data_fresh_at = time.monotonic()
         self._ws_connected = connected
 
         if not connected and (self._shutting_down or self.hass.is_stopping):

@@ -138,6 +138,11 @@ REPAIR_WEBSOCKET_DISCONNECTED = "websocket_disconnected"
 # Connection failure threshold before creating repair
 CONNECTION_FAILURE_THRESHOLD = 3
 
+# Seconds without fresh data (no successful poll, no connected WebSocket) after
+# which a failing poll stops serving the cached data and entities turn unavailable.
+# Also the age after which a weather station that keeps failing to read is dropped.
+STALE_DATA_UNAVAILABLE_AFTER = 600
+
 # Energy statistics consecutive failure threshold before escalating log level
 ENERGY_STATS_FAILURE_LOG_THRESHOLD = 3
 

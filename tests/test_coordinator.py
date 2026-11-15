@@ -2021,3 +2021,134 @@ class TestConnectionFailureRepair:
         assert result is good
         assert coordinator._consecutive_failures == 1
         assert not list(hass.config_entries.flow.async_progress_by_handler(DOMAIN))
+
+
+@requires_ha_test_framework
+class TestStaleDataUnavailable:
+    """COORD-20: cached data is served only for STALE_DATA_UNAVAILABLE_AFTER seconds."""
+
+    @pytest.fixture
+    def mock_config_entry(self) -> MockConfigEntry:
+        """Create a mock config entry."""
+        return MockConfigEntry(
+            domain="evon",
+            title="Evon Smart Home",
+            data={
+                "host": TEST_HOST,
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+            },
+            options={
+                "scan_interval": 30,
+                "sync_areas": False,
+                "http_only": True,
+            },
+            entry_id="test_stale_data_entry",
+        )
+
+    async def _setup(self, hass, mock_config_entry):
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        return hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+
+    def test_constant_is_ten_minutes(self) -> None:
+        from custom_components.evon.const import STALE_DATA_UNAVAILABLE_AFTER
+
+        assert STALE_DATA_UNAVAILABLE_AFTER == 600
+
+    async def test_failures_within_window_keep_cached_data(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        from custom_components.evon.api import EvonConnectionError
+        from custom_components.evon.const import CONNECTION_FAILURE_THRESHOLD
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        good = coordinator.data
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        for _ in range(CONNECTION_FAILURE_THRESHOLD + 2):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+        assert coordinator.data is good
+        assert hass.states.get("light.living_room_light").state != "unavailable"
+
+    async def test_entities_unavailable_after_stale_window_and_restored(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        from homeassistant.helpers import issue_registry as ir
+
+        from custom_components.evon.api import EvonConnectionError
+        from custom_components.evon.const import (
+            CONNECTION_FAILURE_THRESHOLD,
+            REPAIR_CONNECTION_FAILED,
+            STALE_DATA_UNAVAILABLE_AFTER,
+        )
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        working_get_instances = mock_evon_api_class.get_instances
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        for _ in range(CONNECTION_FAILURE_THRESHOLD):
+            await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+
+        # The last successful poll is now older than the stale window.
+        coordinator._data_fresh_at -= STALE_DATA_UNAVAILABLE_AFTER + 1
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert coordinator.last_update_success is False
+        assert hass.states.get("light.living_room_light").state == "unavailable"
+        # Repair logic unchanged: the issue exists.
+        issue_id = f"{REPAIR_CONNECTION_FAILED}_{mock_config_entry.entry_id}"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+
+        # Controller back: the next successful poll restores availability.
+        mock_evon_api_class.get_instances = working_get_instances
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        assert coordinator.last_update_success is True
+        assert hass.states.get("light.living_room_light").state != "unavailable"
+        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+    async def test_websocket_connected_keeps_cached_data_past_window(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        from custom_components.evon.api import EvonConnectionError
+        from custom_components.evon.const import STALE_DATA_UNAVAILABLE_AFTER
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        good = coordinator.data
+        coordinator._ws_connected = True
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        coordinator._data_fresh_at -= STALE_DATA_UNAVAILABLE_AFTER + 1
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+        assert coordinator.data is good
+
+    async def test_websocket_disconnect_restarts_stale_clock(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """WS pushes kept the data fresh until the disconnect: the window starts there."""
+        from custom_components.evon.api import EvonConnectionError
+        from custom_components.evon.const import STALE_DATA_UNAVAILABLE_AFTER
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        coordinator._ws_connected = True
+        coordinator._data_fresh_at -= STALE_DATA_UNAVAILABLE_AFTER + 1
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        coordinator._handle_ws_connection_state(False)
+        await hass.async_block_till_done()
+        await coordinator.async_refresh()
+        assert coordinator.last_update_success is True
+
+    async def test_first_poll_failure_without_cache_still_fails(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        from homeassistant.config_entries import ConfigEntryState
+
+        from custom_components.evon.api import EvonConnectionError
+
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert mock_config_entry.state is ConfigEntryState.SETUP_RETRY

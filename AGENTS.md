@@ -464,6 +464,15 @@ during that window the controller neither delivered the camera's `image_path` WS
   reaches reauth. Exception: a **403** on an API call raises `EvonForbiddenError` (an
   `EvonAuthError` subclass) — a missing permission on that one object, which reauth cannot fix —
   and the poll treats it as a per-instance miss (warning), not as a credential failure.
+- **Cached data expires after 10 minutes.** `_handle_api_error()` returns
+  `_last_successful_data` for a failed poll only while `_data_fresh_at` (monotonic; set by
+  every successful poll, by a failing poll while the WebSocket is connected, and at the
+  moment the WebSocket disconnects) is younger than `STALE_DATA_UNAVAILABLE_AFTER` (600 s).
+  After that it raises `UpdateFailed`, so every `CoordinatorEntity` turns unavailable; the
+  next successful poll restores them. While the WebSocket is connected the cache never
+  expires (the pushes keep it current). The connection-failure repair still appears after
+  `CONNECTION_FAILURE_THRESHOLD` failures, independently. Do not go back to serving the
+  cache forever — stale values looked live for as long as the controller was down.
 - **Weather:** a station whose read failed in a 30 s tick keeps its previous values
   (`_async_weather_tick()` appends the last reading of known stations missing from the tick).
 - **Services do not force a poll while the WebSocket is connected** (`_async_refresh_unless_ws()`

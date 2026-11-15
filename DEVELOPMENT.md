@@ -437,6 +437,7 @@ WS_POLL_INTERVAL = 120                 # Safety net poll interval when WS connec
 POLL_DETAIL_MAX_IN_FLIGHT = 8          # Concurrent per-instance detail GETs during a poll
 WEATHER_POLL_INTERVAL = 30             # Weather-station read interval (own timer, independent of the device poll)
 WEATHER_REDISCOVERY_INTERVAL = 300     # Back-off before an empty weather discovery is retried
+STALE_DATA_UNAVAILABLE_AFTER = 600     # No fresh data (poll or connected WS) this long → entities unavailable
 WS_HEARTBEAT_INTERVAL = 30             # WebSocket heartbeat/ping interval (seconds)
 WS_DEFAULT_REQUEST_TIMEOUT = 10.0      # Default timeout for WS RPC requests (seconds)
 WS_SUBSCRIBE_REQUEST_TIMEOUT = 30.0    # Timeout for subscription requests (many devices)
@@ -1103,6 +1104,13 @@ def _handle_coordinator_update(self) -> None:
 | Stale entities | Orphaned entities removed | Warning | Dismissible |
 | Relay migrated to light | Relay switch→light migration | Warning | Dismissible |
 | Re-authentication required | `ConfigEntryAuthFailed` raised | N/A | Yes (on successful reauth) |
+
+**Cached data while the controller is unreachable.** A failed poll returns the last
+successful data, so entities stay available through short outages. Once there has been no
+fresh data for `STALE_DATA_UNAVAILABLE_AFTER` (600 s) — fresh meaning a successful poll, or
+the WebSocket being connected, whose pushes keep the data current — the poll raises
+`UpdateFailed` and every entity turns unavailable until the next successful poll. The
+first poll without any cached data fails as before (`ConfigEntryNotReady` at setup).
 
 Key files: `const.py` (constants), `coordinator/__init__.py` (connection tracking, auth errors), `__init__.py` (entity/migration repairs, cleanup on removal), `repairs.py` (fix flows via `async_create_fix_flow` — HA discovers them only in this module), `config_flow.py` (reauth flow)
 

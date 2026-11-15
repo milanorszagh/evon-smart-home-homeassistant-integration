@@ -84,6 +84,10 @@ Check these before updating:
 
 ### Fixed
 
+- **Entities go unavailable when the Evon system stays offline.** After about 10 minutes
+  without a successful update (and no live WebSocket connection) all Evon entities show
+  "unavailable" instead of their last values, which looked live indefinitely. They come back
+  with the first successful update. Shorter outages keep the last values as before.
 - **Camera snapshot after the session expired.** The snapshot request followed the
   controller's redirect to its login page and showed that page's bytes as the image; it
   now logs in again and retries.
