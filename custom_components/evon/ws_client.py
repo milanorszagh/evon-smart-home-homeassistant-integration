@@ -113,6 +113,11 @@ class EvonWsClient:
         self._session = session
         self._get_session = get_session
         self._on_values_changed = on_values_changed
+        # Subscribe requests with getInitialValues=True still awaiting their reply.
+        # The controller pushes the current values of every subscribed property
+        # before it answers, so ValuesChanged events received meanwhile are a
+        # snapshot, not changes (see receiving_initial_values).
+        self._initial_value_requests = 0
         self._on_connection_state = on_connection_state
 
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -142,6 +147,15 @@ class EvonWsClient:
         self._last_error: str | None = None
         self._response_times: deque[float] = deque(maxlen=100)
         self._has_connected_once: bool = False
+
+    @property
+    def receiving_initial_values(self) -> bool:
+        """Return True while a subscription's initial-value snapshot is arriving.
+
+        Read synchronously from the on_values_changed callback: True means the
+        values are the current state pushed for a (re)subscribe, not a change.
+        """
+        return self._initial_value_requests > 0
 
     @property
     def is_connected(self) -> bool:
@@ -925,6 +939,7 @@ class EvonWsClient:
         Returns:
             True if the subscription request succeeded, False otherwise.
         """
+        self._initial_value_requests += 1
         try:
             # RegisterValuesChanged(subscribe, subscriptions, getInitialValues, unknownFlag)
             # Use a longer timeout for subscriptions with many devices
@@ -941,6 +956,8 @@ class EvonWsClient:
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.error("Failed to subscribe to instances: %s", err)
             return False
+        finally:
+            self._initial_value_requests -= 1
 
     async def _resubscribe(self) -> None:
         """Re-subscribe to all stored subscriptions after reconnection.

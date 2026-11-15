@@ -285,6 +285,13 @@ Physical wall buttons (`SmartCOM.Switch` class) are exposed as **HA event entiti
 - Every press-down (`True`) cancels the pending single/double timer but keeps the release count; the timer is re-armed on the release. A second click held past the window is therefore still one double press, not a single press followed by another.
 - A repeated release (`False` with no open press) within the double-click window after a **long press** is ignored (re-sent value) — it is not the swallowed-first-`True` pattern and must not produce a phantom single press.
 - A click followed by a long hold reports the click first (`single_press`/`double_press`), then `long_press`. A press-down that cancels a pending decision arms a `STALE_PRESS_TIMEOUT` (10 s) fallback: if the release is lost, the pending click is reported and the open press cleared, so it cannot turn a much later press into a double press.
+- **The subscription snapshot is not a press.** `RegisterValuesChanged(..., getInitialValues=True)`
+  makes the controller push the current `IsOn=False` of every button **before** it answers the
+  request. Fed to the detector each one is a lone release (the swallowed-first-`True` pattern) and
+  fired a `single_press` on **every** button after every (re)subscribe (34 buttons × 3 reconnects
+  in one night on the reference system, journal 2026-11-14/15). `EvonWsClient.receiving_initial_values`
+  is True while such a request awaits its reply; `_handle_ws_values_changed()` still stores the
+  value but does not pass it to the detector. A real press inside that ~0.5 s window is lost.
 - The timeout path is copy-on-write like a WS update (`_button_press_timeout()` copies the entity dict, lets the detector write the event fields, swaps it in via `_replace_entity()` and stamps `_ws_update_timestamps`, so a later poll keeps the event fields).
 - Device triggers (`device_trigger.py`) pass their event config through `event_trigger.TRIGGER_SCHEMA` before attaching. Without it the raw `event_type` string was iterated character by character and Evon device triggers (buttons, doorbell) **never fired** (fixed in 1.25.0).
 

@@ -1167,7 +1167,13 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Evon controller may coalesce rapid True→False into just False,
             # so we can't rely on old_value != value for double-press detection.
             if entity_type == ENTITY_TYPE_BUTTON_EVENTS and key == "is_on":
-                self._handle_button_press(instance_id, updated_entity, value)
+                if self._ws_client is not None and self._ws_client.receiving_initial_values:
+                    # The (re)subscribe snapshot reports IsOn=False for every button;
+                    # fed to the detector it is a lone release ("swallowed first
+                    # True") and fired a single_press on every button per reconnect.
+                    _LOGGER.debug("Ignoring initial IsOn=%s of button %s (subscription snapshot)", value, instance_id)
+                else:
+                    self._handle_button_press(instance_id, updated_entity, value)
 
         # Replace in the entities list AND _data_index (see INVARIANT above:
         # adding an `await` before this point would open a race with the poll).

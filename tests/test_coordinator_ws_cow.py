@@ -25,6 +25,7 @@ def make_ws_coordinator():
     obj._ws_key_update_timestamps = {}
     obj._button_detector = None
     obj._button_double_click_delay = 0.8
+    obj._ws_client = None
     obj.hass = MagicMock()
     obj.config_entry = MagicMock()
     # A plain mock: the spec'd one is an AsyncMock whose coroutine the mocked
@@ -328,6 +329,30 @@ class TestButtonWiring:
                 loop.advance(when)
                 coordinator._handle_ws_values_changed("btn1", {"IsOn": is_on})
             loop.advance(loop.now + 10.0)
+
+    def test_subscription_snapshot_value_fires_no_press(self):
+        """The IsOn=False every button reports in the initial values of a (re)subscribe
+        is not a release (COORD-2: 34 phantom single presses per reconnect, journal
+        2026-11-14/15). It still updates the entity data."""
+        coordinator, loop, _ = self._setup()
+        coordinator._ws_client = MagicMock(receiving_initial_values=True)
+
+        self._press(coordinator, loop, [(0.0, False)])
+
+        coordinator.hass.bus.async_fire.assert_not_called()
+        assert coordinator._data_index[("button_events", "btn1")]["is_on"] is False
+
+    def test_press_after_the_snapshot_is_detected(self):
+        coordinator, loop, _ = self._setup()
+        coordinator._ws_client = MagicMock(receiving_initial_values=True)
+        self._press(coordinator, loop, [(0.0, False)])
+        coordinator._ws_client.receiving_initial_values = False
+
+        self._press(coordinator, loop, [(20.0, True), (20.15, False)])
+
+        coordinator.hass.bus.async_fire.assert_called_once_with(
+            "evon_button_press", {"device_id": "btn1", "name": "Hall Button", "press_type": "single_press"}
+        )
 
     def test_short_press_fires_single_press_after_the_timer(self):
         from unittest.mock import patch

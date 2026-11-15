@@ -101,6 +101,10 @@ Check these before updating:
   command was waiting for its confirmation, the command was sent again over HTTP. It is now
   never repeated once it has been sent; the same applies to scenes and to turning a bathroom
   radiator off (a toggle).
+- **Every wall button "pressed itself" after a reconnect.** When the WebSocket connected or
+  reconnected, the current button states the Evon system sends were taken as releases, and
+  every button fired a single press — automations on button presses ran by themselves, e.g.
+  in the middle of the night. These values are now ignored.
 - **Device triggers never fired.** Automations using the Evon device triggers (wall button
   single/double/long press, doorbell pressed) were never triggered. They work now.
 - **`evon.reconnect_websocket` left the WebSocket without updates.** After the action the

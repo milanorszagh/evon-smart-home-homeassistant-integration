@@ -516,6 +516,32 @@ class TestWsClientSubscriptionResilience:
         client._send_request = AsyncMock(side_effect=Exception("timeout"))
         assert await client._do_subscribe([{"Instanceid": "L", "Properties": []}]) is False
 
+    async def test_values_before_the_subscribe_reply_are_initial_values(self):
+        """RegisterValuesChanged(getInitialValues=True): the controller pushes the current
+        values before it answers (journal 2026-11-15 03:50:21); those are marked (COORD-2)."""
+        seen = []
+        client = self._make_client()
+        client._on_values_changed = lambda iid, props: seen.append((iid, client.receiving_initial_values))
+        table = {"table": {"SC1_M01.Input1.IsOn": {"value": {"Value": False}}}}
+
+        async def reply_after_snapshot(*_args, **_kwargs):
+            client._handle_values_changed([table])
+
+        client._send_request = AsyncMock(side_effect=reply_after_snapshot)
+        assert client.receiving_initial_values is False
+        await client._do_subscribe([{"Instanceid": "SC1_M01.Input1", "Properties": ["IsOn"]}])
+        client._handle_values_changed([table])
+
+        assert seen == [("SC1_M01.Input1", True), ("SC1_M01.Input1", False)]
+
+    async def test_failed_subscribe_clears_the_initial_values_flag(self):
+        client = self._make_client()
+        client._send_request = AsyncMock(side_effect=Exception("timeout"))
+
+        await client._do_subscribe([{"Instanceid": "L", "Properties": []}])
+
+        assert client.receiving_initial_values is False
+
     async def test_resubscribe_retries_after_failure(self):
         """A failed resubscribe is retried rather than leaving the client deaf."""
         client = self._make_client()
