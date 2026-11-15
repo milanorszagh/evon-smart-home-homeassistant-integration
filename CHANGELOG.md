@@ -65,9 +65,6 @@ Check these before updating:
 
 ### Changed
 
-- **Sync areas also applies to existing devices.** With *Sync areas from Evon* enabled,
-  devices that have no area yet get their Evon room at every start or reload, not only when
-  they are first created. Areas you assigned yourself are never changed.
 - **No full poll after Evon actions while the WebSocket is connected.** The bulk light,
   blind and climate actions and `evon.set_home_state` rely on the real-time updates instead
   of forcing a poll that kept the controller busy for several seconds (`evon.set_season_mode`

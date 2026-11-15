@@ -106,7 +106,7 @@ After installation, configure via **Settings** → **Devices & Services** → **
 
 | Option | Description |
 |--------|-------------|
-| **Sync areas from Evon** | Automatically assign devices to HA areas based on evon room assignments. Applies to new devices and, at each start or reload, to existing devices that have no area yet; an area you assigned yourself is never changed. |
+| **Sync areas from Evon** | Automatically assign devices to HA areas based on evon room assignments |
 | **Non-dimmable lights** | Select lights that should be on/off only (useful for LED strips with PWM controllers). Only shown when at least one dimmable light exists. |
 
 **HTTP API vs WebSocket** (collapsible section):

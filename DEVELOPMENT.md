@@ -1088,7 +1088,6 @@ def _handle_coordinator_update(self) -> None:
 - **Reconfigure / reauth** reload the entry exactly once (`entry.update_listeners` is read before `async_update_entry()`).
 - **Host normalisation** (`normalize_host()`): lower-case scheme and host, only `http`/`https`, no path, default port dropped. Duplicate detection also compares existing local entries' canonical host; stored `unique_id`s are never rewritten.
 - **Orphaned devices** can be deleted from the UI (`async_remove_config_entry_device`) while the entry is loaded, if none of the device's identifiers is reported by the coordinator, it is not the hub and none of its entities has a live state.
-- **Sync areas** also assigns the Evon room to existing devices **without** an area at setup (`_async_assign_areas_to_existing_devices()`); a user-assigned area is never changed.
 - **Services** `set_home_state` / `set_season_mode` validate their input with `vol` schemas. Service handlers skip the forced full poll while the WebSocket is connected (`_async_refresh_unless_ws()`), except `set_season_mode` (the season flag is not pushed).
 - **Device triggers** validate the event config with `event_trigger.TRIGGER_SCHEMA` before `async_attach_trigger` (unvalidated, they never fired).
 - **Recorder**: `EvonEntity._unrecorded_attributes` holds `websocket_connected`; subclasses extend it with `|` (HA does not merge it across subclasses).
