@@ -80,7 +80,7 @@ def _make_finalize_mock(recorder_instance):
     from custom_components.evon.camera_recorder import RecordingState
 
     async def _mock_finalize():
-        recorder_instance._frames = []
+        recorder_instance._frames.clear()
         recorder_instance._state = RecordingState.IDLE
         return None
 
@@ -366,46 +366,60 @@ class TestAutoStop:
 
 
 class TestFrameCapture:
-    """Test frame capture during recording."""
+    """Test frame capture during recording (frame pacing shortened, no real waits)."""
 
     @pytest.mark.asyncio
     async def test_frames_captured(self, recorder, mock_camera):
-        """Test frames are captured during recording."""
+        """Every image the camera returns is buffered with a timestamp."""
         small_jpeg = _create_test_jpeg()
-        mock_camera.async_camera_image = AsyncMock(return_value=small_jpeg)
+        calls = 0
+        blocked = asyncio.Event()
+        parked = asyncio.Event()
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
+        async def three_images(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 3:
+                parked.set()
+                await blocked.wait()  # park the loop after three frames
+            return small_jpeg
+
+        mock_camera.async_camera_image = three_images
+
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.001),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
             await recorder.async_start(max_duration=300)
-            # Wait for at least one frame capture
-            await asyncio.sleep(0.8)
-
-            # Should have captured at least one frame
-            assert len(recorder._frames) >= 1
-
+            await asyncio.wait_for(parked.wait(), timeout=5)
+            assert [frame for frame, _ in recorder._frames] == [small_jpeg] * 3
             await recorder.async_stop()
 
     @pytest.mark.asyncio
     async def test_none_frames_skipped(self, recorder, mock_camera):
-        """Test None image responses are skipped."""
-        call_count = 0
+        """None image responses are not buffered."""
+        calls = 0
+        blocked = asyncio.Event()
+        parked = asyncio.Event()
 
         async def alternating_image(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count % 2 == 0:
-                return None
-            return _create_test_jpeg()
+            nonlocal calls
+            calls += 1
+            if calls > 6:
+                parked.set()
+                await blocked.wait()
+            return None if calls % 2 == 0 else _create_test_jpeg()
 
         mock_camera.async_camera_image = alternating_image
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.001),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
             await recorder.async_start(max_duration=300)
-            await asyncio.sleep(1.5)
-
-            # All frames should be valid (None responses skipped)
-            for frame_bytes, _ in recorder._frames:
-                assert frame_bytes is not None
-
+            await asyncio.wait_for(parked.wait(), timeout=5)
+            assert len(recorder._frames) == 3
+            assert all(frame is not None for frame, _ in recorder._frames)
             await recorder.async_stop()
 
 
