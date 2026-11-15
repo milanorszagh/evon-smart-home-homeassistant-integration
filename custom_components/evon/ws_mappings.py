@@ -255,7 +255,7 @@ def get_entity_type(class_name: str) -> str | None:
     if EVON_CLASS_SMART_METER in class_name:
         return ENTITY_TYPE_SMART_METERS
 
-    # ClimateControlUniversal may have prefix (e.g., SmartCOM.Clima.ClimateControlUniversal)
+    # Substring match so suffixed variants (e.g. Heating.ClimateControlUniversal.V2) match too
     if EVON_CLASS_CLIMATE_UNIVERSAL in class_name:
         return ENTITY_TYPE_CLIMATES
 

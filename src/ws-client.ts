@@ -412,8 +412,8 @@ export class EvonWsClient {
   }
 
   /**
-   * Subscribe to property changes and get initial values.
-   * Returns the initial values.
+   * Subscribe to property changes. Initial values arrive through the callback
+   * (ValuesChanged); the returned object is always empty.
    */
   async registerValuesChanged(
     subscriptions: PropertySubscription[],

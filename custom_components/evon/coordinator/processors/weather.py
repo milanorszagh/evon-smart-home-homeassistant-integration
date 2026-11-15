@@ -4,8 +4,8 @@ The weather station is a ``Weather.ProxyStation`` that lives on a shared
 controller, not on the apartment controller. It is read through the apartment's
 Home Connect proxy (class ``Rest.evonHomeConnect.evonHomeConnect``) with a
 ``Get`` method call, so it is poll-only (no WebSocket subscription) and does not
-appear in the apartment's own instance list. See docs/INTERCOM_AUDIO.md's sibling
-note and AGENTS.md "Weather station (proxy)".
+appear in the apartment's own instance list. See AGENTS.md → "Weather Station
+(proxy)" and DEVELOPMENT.md → "Reading a shared controller (weather station)".
 """
 
 from __future__ import annotations

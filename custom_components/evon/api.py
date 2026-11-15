@@ -1017,7 +1017,7 @@ class EvonApi:
     async def turn_on_bathroom_radiator(self, instance_id: str) -> None:
         """Turn on a bathroom radiator for one heating cycle.
 
-        Uses SwitchOneTime method (verified working January 2025).
+        Uses SwitchOneTime method (verified working January 2026).
         This is idempotent - calling when already on restarts the timer.
         """
         await self.call_method(instance_id, "SwitchOneTime")

@@ -55,11 +55,13 @@ Climate Control:
     Timing (WebSocket vs HTTP):
         - WebSocket push: ~0.8-1.5 seconds for state updates
         - HTTP polling: ~5-7 seconds and may return stale data
-        - IMPORTANT: Don't trigger HTTP refresh after WS commands (causes race condition)
+        - IMPORTANT: Don't refresh via HTTP *immediately* after a WS command (race with the
+          push); the entity arms a 5 s recheck (POST_COMMAND_QUIESCE_PERIOD) that any WS
+          event for it cancels
 
     Home Assistant integration:
         - Use optimistic state for immediate UI feedback
-        - Let WebSocket push actual values (no HTTP refresh needed)
+        - Let WebSocket push actual values (the HTTP recheck only fires without a push)
         - Subscribe to both MainState AND ModeSaved (different thermostat types)
 
     Global presets (all thermostats at once):
@@ -205,7 +207,7 @@ HOME_STATE_MAPPINGS: dict[str, WsControlMapping] = {
 }
 
 # Bathroom radiator control mappings (Heating.BathroomRadiator)
-# Verified January 2025:
+# Verified January 2026:
 # - SwitchOneTime: Explicit turn ON for configured duration (WORKS)
 # - Switch: Toggle on/off (WORKS)
 # - SwitchOff: Does NOT work (acknowledged but no effect)
