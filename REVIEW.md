@@ -329,8 +329,8 @@ Deployed to the live HA (2026.11.1) at 08:18 after backing up the installed 1.24
 `/config/evon_backup_1.24.0`: all six thermostats showed Heat / Idle / Eco (CTRL-5, later reverted; redeployed 09:00 — back to Off/off/Eco as in 1.24.0, again 34 snapshot values ignored, 0 button events, no errors); after the restart and
 after `evon.reconnect_websocket` the journal shows 34 × "Ignoring initial IsOn" and **0** button
 events; `climate.set_hvac_mode off` on Zi1 stayed Off/away past 40 s (ModeSaved 2 on the
-controller), restored to Eco afterwards; no errors. Not verified: a real physical press after
-the fix (needs a person at a wall button).
+controller), restored to Eco afterwards; no errors. Physical press after the fix, by the maintainer: `Taster Licht WZ` → exactly one
+`single_press` at 09:08:36 and `light.licht_wz` on at 09:08:37, no other button events.
 
 ## What I could not check
 - During the review itself nothing was run against the live system; see the follow-up above
