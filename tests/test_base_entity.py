@@ -222,3 +222,22 @@ class TestBaseEntityLogic:
         info = entity._build_device_info("Dimmer")
         assert info["via_device_id"] == "hub123"
         assert info["suggested_area"] == "Kitchen"
+
+
+class TestUnrecordedAttributes:
+    """`websocket_connected` is added to every Evon entity's attributes. When the
+    WebSocket flaps, recording it writes a new attribute row for every entity at
+    once, so it is kept out of the recorder (SETUP-14). HA does not merge
+    `_unrecorded_attributes` across the class hierarchy, so subclasses that add
+    their own must keep the base set."""
+
+    def test_websocket_connected_is_not_recorded(self):
+        from custom_components.evon.light import EvonLight
+
+        assert "websocket_connected" in EvonLight._Entity__combined_unrecorded_attributes
+
+    def test_camera_keeps_base_and_own_unrecorded_attributes(self):
+        from custom_components.evon.camera import EvonCamera
+
+        combined = EvonCamera._Entity__combined_unrecorded_attributes
+        assert {"websocket_connected", "image_last_updated", "recording_duration", "recording_frames"} <= combined

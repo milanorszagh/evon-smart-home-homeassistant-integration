@@ -79,6 +79,10 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     _attr_has_entity_name = True
     _entity_type: str | None = None
+    # Every entity carries websocket_connected (extra_state_attributes); recording
+    # it writes a new attribute row for every entity whenever the WebSocket flaps.
+    # HA does not merge this set across subclasses: extend it with `|`.
+    _unrecorded_attributes = frozenset({"websocket_connected"})
 
     def _get_data(self) -> dict[str, Any] | None:
         """Get this entity's data from the coordinator."""
