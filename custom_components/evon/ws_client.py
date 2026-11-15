@@ -561,7 +561,12 @@ class EvonWsClient:
                     self._connected_at = time.monotonic()
                     _LOGGER.info("WebSocket connected to Evon Smart Home")
                     if self._on_connection_state:
-                        self._on_connection_state(True)
+                        # A consumer bug must not tear down a healthy connection
+                        # (the broad except below would call disconnect()).
+                        try:
+                            self._on_connection_state(True)
+                        except Exception as err:  # pylint: disable=broad-except
+                            _LOGGER.warning("Error in connection state callback: %s", err, exc_info=True)
                     # Note: Don't resubscribe here - let _run_loop handle it
                     # after the message handler is active
                     return
@@ -706,12 +711,14 @@ class EvonWsClient:
             prop = parts.pop()
             instance_id = ".".join(parts)
 
-            if instance_id not in grouped:
-                grouped[instance_id] = {}
+            # Guard per entry: one malformed entry must not lose the valid updates
+            # for other instances in the same table.
+            value_data = entry.get("value") if isinstance(entry, dict) else None
+            if not isinstance(value_data, dict):
+                _LOGGER.debug("Skipping malformed ValuesChanged entry for %s", key)
+                continue
 
-            # Extract the actual value
-            value_data = entry.get("value", {})
-            grouped[instance_id][prop] = value_data.get("Value")
+            grouped.setdefault(instance_id, {})[prop] = value_data.get("Value")
 
         # Notify callback for each instance
         for instance_id, properties in grouped.items():

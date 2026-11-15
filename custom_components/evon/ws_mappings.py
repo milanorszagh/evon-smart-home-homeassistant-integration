@@ -452,7 +452,8 @@ def build_subscription_list(
     """Build a list of WebSocket subscriptions from coordinator instances.
 
     Args:
-        instances: List of instance dictionaries with ID and ClassName.
+        instances: List of instance dictionaries with ID, ClassName and Name.
+            Instances without a Name (templates) are skipped.
 
     Returns:
         List of subscription dicts for subscribe_instances().
@@ -463,7 +464,9 @@ def build_subscription_list(
         class_name = instance.get("ClassName", "")
         instance_id = instance.get("ID", "")
 
-        if not instance_id or not class_name:
+        # Unnamed instances are class templates: never entities, so never subscribed
+        # (same rule as the poll's detail fetch).
+        if not instance_id or not class_name or not instance.get("Name"):
             continue
 
         entity_type = get_entity_type(class_name)

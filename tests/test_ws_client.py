@@ -185,10 +185,10 @@ class TestWsMappings:
     def test_build_subscription_list(self):
         """Test building subscription list from instances."""
         instances = [
-            {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim"},
-            {"ID": "Blind1", "ClassName": "SmartCOM.Blind.Blind"},
-            {"ID": "Climate1", "ClassName": "SmartCOM.Clima.ClimateControl"},
-            {"ID": "Unknown1", "ClassName": "Unknown.Class"},
+            {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim", "Name": "Named"},
+            {"ID": "Blind1", "ClassName": "SmartCOM.Blind.Blind", "Name": "Named"},
+            {"ID": "Climate1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Named"},
+            {"ID": "Unknown1", "ClassName": "Unknown.Class", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -1393,10 +1393,10 @@ class TestNewFeatures:
     def test_build_subscription_list_includes_new_types(self):
         """Test building subscription list with new device types."""
         instances = [
-            {"ID": "Door1", "ClassName": "Security.Door"},
-            {"ID": "Intercom1", "ClassName": "Security.Intercom.2N.Intercom2N"},
-            {"ID": "LightGroup1", "ClassName": "SmartCOM.Light.LightGroup"},
-            {"ID": "BlindGroup1", "ClassName": "SmartCOM.Blind.BlindGroup"},
+            {"ID": "Door1", "ClassName": "Security.Door", "Name": "Named"},
+            {"ID": "Intercom1", "ClassName": "Security.Intercom.2N.Intercom2N", "Name": "Named"},
+            {"ID": "LightGroup1", "ClassName": "SmartCOM.Light.LightGroup", "Name": "Named"},
+            {"ID": "BlindGroup1", "ClassName": "SmartCOM.Blind.BlindGroup", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -1447,7 +1447,7 @@ class TestNewFeatures:
     def test_build_subscription_list_includes_cameras(self):
         """Test building subscription list includes cameras."""
         instances = [
-            {"ID": "Intercom2N1000.Cam", "ClassName": "Security.Intercom.2N.Intercom2NCam"},
+            {"ID": "Intercom2N1000.Cam", "ClassName": "Security.Intercom.2N.Intercom2NCam", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -2988,3 +2988,163 @@ class TestSendRequestBody:
             await client._send_request("CallMethod", ["X.Open", []])
         assert client._pending_requests == {}
         assert client._pending_request_times == {}
+
+
+def _frame(msg_type, data=None):
+    msg = MagicMock()
+    msg.type = msg_type
+    msg.data = data
+    return msg
+
+
+def _client_receiving(*frames, on_connection_state=None):
+    client = EvonWsClient(
+        host="http://192.168.1.100",
+        username="user",
+        password="pass",
+        on_connection_state=on_connection_state,
+    )
+    sock = MagicMock()
+    sock.closed = False
+    sock.close = AsyncMock()
+    sock.receive = AsyncMock(side_effect=list(frames))
+    sock.exception = MagicMock(return_value=RuntimeError("boom"))
+    client._ws = sock
+    return client, sock
+
+
+class TestWaitForConnectedReal:
+    """The real Connected handshake (previously always mocked)."""
+
+    @pytest.mark.asyncio
+    async def test_connected_frame_marks_connected_and_notifies_once(self):
+        states = []
+        client, sock = _client_receiving(
+            _frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), on_connection_state=states.append
+        )
+        await client._wait_for_connected()
+        assert client._connected is True
+        assert client.is_connected
+        assert client._connected_at > 0
+        assert states == [True]
+        sock.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_raising_state_callback_keeps_the_connection(self):
+        """NET-9: a consumer bug in the state callback must not tear down a healthy
+        connection (disconnect() guards the same callback)."""
+
+        def bad_callback(_connected):
+            raise ValueError("consumer bug")
+
+        client, sock = _client_receiving(
+            _frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), on_connection_state=bad_callback
+        )
+        await client._wait_for_connected()
+        assert client.is_connected
+        sock.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            _frame(aiohttp.WSMsgType.TEXT, '["Event", {}]'),
+            _frame(aiohttp.WSMsgType.ERROR, None),
+            _frame(aiohttp.WSMsgType.CLOSE, 1006),
+        ],
+        ids=["unexpected-first-frame", "error-frame", "close-frame"],
+    )
+    async def test_bad_first_frame_disconnects(self, frame):
+        states = []
+        client, sock = _client_receiving(frame, on_connection_state=states.append)
+        await client._wait_for_connected()
+        assert client._connected is False
+        assert client._ws is None
+        sock.close.assert_awaited_once()
+        assert states == []  # never reported connected
+
+    @pytest.mark.asyncio
+    async def test_handshake_timeout_disconnects(self):
+        client, sock = _client_receiving(TimeoutError())
+        await client._wait_for_connected()
+        assert client._connected is False
+        assert client._ws is None
+        sock.close.assert_awaited_once()
+
+
+class TestHandleMessagesDispatch:
+    """_handle_messages: TEXT frames are counted and dispatched, ERROR disconnects."""
+
+    @pytest.mark.asyncio
+    async def test_text_frame_is_counted_and_dispatched(self):
+        received = []
+        client, _sock = _client_receiving(
+            _frame(
+                aiohttp.WSMsgType.TEXT,
+                json.dumps(
+                    [
+                        "Event",
+                        {
+                            "methodName": "ValuesChanged",
+                            "args": [{"table": {"Light1.IsOn": {"value": {"Value": True}}}}],
+                        },
+                    ]
+                ),
+            )
+        )
+        client._connected = True
+        client._on_values_changed = lambda iid, props: received.append((iid, props))
+        await client._handle_messages()
+        assert client.messages_received == 1
+        assert received == [("Light1", {"IsOn": True})]
+        assert client.is_connected
+
+    @pytest.mark.asyncio
+    async def test_error_frame_disconnects(self):
+        states = []
+        client, sock = _client_receiving(_frame(aiohttp.WSMsgType.ERROR, None), on_connection_state=states.append)
+        client._connected = True
+        await client._handle_messages()
+        assert not client.is_connected
+        sock.close.assert_awaited_once()
+        assert states == [False]
+
+
+class TestValuesChangedMalformedEntries:
+    @pytest.mark.asyncio
+    async def test_malformed_entry_does_not_drop_valid_updates(self):
+        """NET-16: one bad entry (not a dict, or value null) must not lose the valid
+        updates for other instances in the same ValuesChanged table."""
+        received = {}
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._on_values_changed = lambda iid, props: received.setdefault(iid, {}).update(props)
+        client._handle_values_changed(
+            [
+                {
+                    "table": {
+                        "Bad1.IsOn": "not-a-dict",
+                        "Bad2.IsOn": {"value": None},
+                        "Light1.IsOn": {"value": {"Value": True}},
+                        "Blind1.Position": {"value": {"Value": 40}},
+                    }
+                }
+            ]
+        )
+        assert received["Light1"] == {"IsOn": True}
+        assert received["Blind1"] == {"Position": 40}
+        assert "Bad1" not in received
+
+
+class TestSubscriptionListSkipsTemplates:
+    def test_unnamed_instances_are_not_subscribed(self):
+        """NET-11: unnamed instances are class templates (same rule as the poll's
+        select_instances_for_detail_fetch); subscribing them only bloats the
+        RegisterValuesChanged reply on a controller that works serially."""
+        subs = build_subscription_list(
+            [
+                {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim", "Name": "Kitchen"},
+                {"ID": "SmartCOM.Light.LightDim", "ClassName": "SmartCOM.Light.LightDim", "Name": ""},
+                {"ID": "Light2", "ClassName": "SmartCOM.Light.LightDim"},
+            ]
+        )
+        assert [s["Instanceid"] for s in subs] == ["Light1"]
