@@ -777,7 +777,11 @@ class EvonWsClient:
             _LOGGER.debug("Sending WS request: method=%s, seq=%s", method_name, sequence_id)
             if not self._ws or self._ws.closed:
                 raise EvonWsNotConnectedError("WebSocket closed before send")
-            await self._ws.send_str(json.dumps(message))
+            try:
+                await self._ws.send_str(json.dumps(message))
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
+                # The write failed, so the frame never left: callers may use HTTP.
+                raise EvonWsNotConnectedError(f"Failed to send WebSocket request: {err}") from err
             _LOGGER.debug("WS request sent, waiting for response (timeout=%s)", request_timeout)
             async with asyncio.timeout(request_timeout):
                 return await future

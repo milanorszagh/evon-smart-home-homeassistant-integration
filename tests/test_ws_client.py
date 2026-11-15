@@ -2838,3 +2838,99 @@ class TestCallMethodChecked:
             await client.call_method_checked("Intercom2N1000", "SwitchOnFor", ["2"])
 
         client._send_request.assert_awaited_once_with("CallMethod", ["Intercom2N1000.SwitchOnFor", ["2"]])
+
+
+def _connected_client():
+    """A real EvonWsClient wired to a mock socket that records sent frames."""
+    client = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+    sock = MagicMock()
+    sock.closed = False
+    sock.close = AsyncMock()
+    sock.send_str = AsyncMock()
+    client._ws = sock
+    client._connected = True
+    return client, sock
+
+
+def _reply(client, sequence_id, value):
+    client._handle_message(json.dumps(["Callback", {"sequenceId": sequence_id, "args": [value]}]))
+
+
+def _sent_frames(sock):
+    return [json.loads(c.args[0]) for c in sock.send_str.await_args_list]
+
+
+class TestSendRequestBody:
+    """The real _send_request: framing, sequencing, reply matching and cleanup."""
+
+    @pytest.mark.asyncio
+    async def test_frame_shape_and_increasing_sequence_ids(self):
+        client, sock = _connected_client()
+        client._sequence_id = 7
+
+        t1 = asyncio.create_task(client._send_request("CallMethod", ["X.Open", []]))
+        t2 = asyncio.create_task(client._send_request("SetValue", ["X.IsCool", True]))
+        await asyncio.sleep(0)
+        assert _sent_frames(sock) == [
+            {
+                "methodName": "CallWithReturn",
+                "request": {"args": ["X.Open", []], "methodName": "CallMethod", "sequenceId": 7},
+            },
+            {
+                "methodName": "CallWithReturn",
+                "request": {"args": ["X.IsCool", True], "methodName": "SetValue", "sequenceId": 8},
+            },
+        ]
+        # Replies are matched by sequence id, not by order of arrival.
+        _reply(client, 8, "b")
+        _reply(client, 7, "a")
+        assert await t1 == "a"
+        assert await t2 == "b"
+        assert client.requests_sent == 2
+        assert client.avg_response_time_ms is not None
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises_and_clears_pending(self):
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        client, sock = _connected_client()
+        with pytest.raises(EvonWsTimeoutError, match="CallMethod"):
+            await client._send_request("CallMethod", ["X.Open", []], request_timeout=0.01)
+        sock.send_str.assert_awaited_once()
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_cancel_clears_pending(self):
+        client, _sock = _connected_client()
+        task = asyncio.create_task(client._send_request("CallMethod", ["X.Open", []]))
+        await asyncio.sleep(0)
+        assert len(client._pending_requests) == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_closed_socket_is_not_connected_and_sends_nothing(self):
+        client, sock = _connected_client()
+        sock.closed = True
+        with pytest.raises(EvonWsNotConnectedError):
+            await client._send_request("CallMethod", ["X.Open", []])
+        sock.send_str.assert_not_awaited()
+        assert client._pending_requests == {}
+
+    @pytest.mark.asyncio
+    async def test_send_failure_is_reported_as_not_connected(self):
+        """NET-10: when send_str itself raises, the frame never left, so the error must
+        be EvonWsNotConnectedError (callers may then safely use HTTP) and nothing stays
+        pending."""
+        client, sock = _connected_client()
+        sock.send_str.side_effect = aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+        with pytest.raises(EvonWsNotConnectedError):
+            await client._send_request("CallMethod", ["X.Open", []])
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
