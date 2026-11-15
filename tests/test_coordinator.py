@@ -561,17 +561,37 @@ class TestCoordinatorApiErrorHandling:
 
         coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
 
-        # Simulate a poll already running.
-        coordinator._update_in_progress = True
-        mock_evon_api_class.get_instances.reset_mock()
+        import asyncio
 
-        result = await coordinator._async_update_data()
+        # Hold the first (real) poll inside get_instances, then start a second one.
+        gate = asyncio.Event()
+        calls = 0
 
-        # Guard returned current data without fetching, and left the flag alone
-        # (it belongs to the in-flight poll).
-        assert result is coordinator.data
-        mock_evon_api_class.get_instances.assert_not_called()
-        assert coordinator._update_in_progress is True
+        async def _gated_get_instances():
+            nonlocal calls
+            calls += 1
+            await gate.wait()
+            return await mock_evon_api_class._real_get_instances()
+
+        from tests.conftest import MOCK_INSTANCES
+
+        mock_evon_api_class._real_get_instances = AsyncMock(return_value=MOCK_INSTANCES)
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=_gated_get_instances)
+        data_before = coordinator.data
+
+        first = asyncio.ensure_future(coordinator._async_update_data())
+        await asyncio.sleep(0)  # first poll is now waiting inside get_instances
+        # Without the guard this would block on the lock behind the first poll.
+        second = await asyncio.wait_for(coordinator._async_update_data(), timeout=1)
+
+        # The second refresh returned current data without a fetch of its own.
+        assert second is data_before
+        assert calls == 1
+
+        gate.set()
+        await first
+        assert calls == 1
+        assert coordinator._update_in_progress is False
 
     async def test_partial_instance_failure_sets_flag(
         self,
@@ -1419,23 +1439,6 @@ class TestCoordinatorConcurrency:
 
         assert max_in_flight == 1, "two polls ran concurrently over shared caches"
 
-    async def test_partial_failures_exposed_as_property(
-        self,
-        hass: HomeAssistant,
-        mock_evon_api_class,
-        mock_config_entry: MockConfigEntry,
-    ) -> None:
-        """Setup code reads the partial-failure flag via a public property."""
-        mock_config_entry.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
-        await hass.async_block_till_done()
-
-        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
-
-        assert coordinator.last_poll_had_partial_failures is False
-        coordinator._last_poll_had_partial_failures = True
-        assert coordinator.last_poll_had_partial_failures is True
-
 
 @requires_ha_test_framework
 class TestEnergyImportRateLimitPreCheck:
@@ -1623,18 +1626,31 @@ class TestPollDetailPrefetch:
         in_flight = 0
         max_in_flight = 0
 
+        gate = asyncio.Event()
+        full = asyncio.Event()
+
         async def _get_instance(instance_id):
             nonlocal in_flight, max_in_flight
             in_flight += 1
             max_in_flight = max(max_in_flight, in_flight)
-            await asyncio.sleep(0.01)
+            if in_flight == POLL_DETAIL_MAX_IN_FLIGHT:
+                full.set()
+            await gate.wait()
             in_flight -= 1
             return {"IsOn": True, "ScaledBrightness": 50}
 
         mock_evon_api_class.get_instance = AsyncMock(side_effect=_get_instance)
 
         mock_config_entry.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        setup = hass.async_create_task(hass.config_entries.async_setup(mock_config_entry.entry_id))
+        # Wait until the semaphore is full, give a ninth request every chance to
+        # start, then release them all.
+        await asyncio.wait_for(full.wait(), timeout=5)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert max_in_flight == POLL_DETAIL_MAX_IN_FLIGHT
+        gate.set()
+        await setup
         await hass.async_block_till_done()
 
         assert max_in_flight == POLL_DETAIL_MAX_IN_FLIGHT
@@ -1896,3 +1912,87 @@ class TestButtonPressEndToEnd:
         assert current["last_event_type"] == "single_press"
         assert current["last_event_id"] == before + 1
         assert any(e is current for e in coordinator.data["button_events"])
+
+
+@requires_ha_test_framework
+class TestConnectionFailureRepair:
+    """Consecutive poll failures: repair issue at the threshold, cleared on success."""
+
+    @pytest.fixture
+    def mock_config_entry(self) -> MockConfigEntry:
+        """Create a mock config entry."""
+        return MockConfigEntry(
+            domain="evon",
+            title="Evon Smart Home",
+            data={
+                "host": TEST_HOST,
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+            },
+            options={
+                "scan_interval": 30,
+                "sync_areas": False,
+                "http_only": True,
+            },
+            entry_id="test_connection_repair_entry",
+        )
+
+    async def test_repair_created_at_threshold_and_cleared_on_success(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        from homeassistant.helpers import issue_registry as ir
+
+        from custom_components.evon.api import EvonConnectionError
+        from custom_components.evon.const import CONNECTION_FAILURE_THRESHOLD, REPAIR_CONNECTION_FAILED
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        good = coordinator.data
+        issue_id = f"{REPAIR_CONNECTION_FAILED}_{mock_config_entry.entry_id}"
+        issues = ir.async_get(hass)
+
+        working_get_instances = mock_evon_api_class.get_instances
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonConnectionError("unreachable"))
+        for _ in range(CONNECTION_FAILURE_THRESHOLD - 1):
+            await coordinator.async_refresh()
+        assert issues.async_get_issue(DOMAIN, issue_id) is None
+
+        await coordinator.async_refresh()
+        issue = issues.async_get_issue(DOMAIN, issue_id)
+        assert issue is not None
+        assert issue.translation_placeholders["failures"] == str(CONNECTION_FAILURE_THRESHOLD)
+        # Entities keep the cached data even past the threshold.
+        assert coordinator.data is good
+
+        mock_evon_api_class.get_instances = working_get_instances
+        await coordinator.async_refresh()
+        assert issues.async_get_issue(DOMAIN, issue_id) is None
+        assert coordinator._consecutive_failures == 0
+
+    async def test_rate_limit_on_instance_list_keeps_cache_without_reauth(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """EvonRateLimitError subclasses EvonAuthError, but a login throttle is
+        transient: cached data, no ConfigEntryAuthFailed / reauth dialog."""
+        from custom_components.evon.api import EvonRateLimitError
+
+        mock_config_entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = hass.data[DOMAIN][mock_config_entry.entry_id]["coordinator"]
+        good = coordinator.data
+
+        mock_evon_api_class.get_instances = AsyncMock(side_effect=EvonRateLimitError("throttled"))
+        result = await coordinator._async_update_data()
+
+        assert result is good
+        assert coordinator._consecutive_failures == 1
+        assert not list(hass.config_entries.flow.async_progress_by_handler(DOMAIN))

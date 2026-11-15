@@ -1650,3 +1650,88 @@ class TestProcessorEdgeCases:
         ]
         result = process_climates({"C1": {}, "C2": {}, "S1": {}}, instances, self._get_room_name, False)
         assert len(result) == 2
+
+
+def _detail_processors():
+    """(name, class name, call) for every processor that reads instance details."""
+    from custom_components.evon.const import (
+        EVON_CLASS_AIR_QUALITY,
+        EVON_CLASS_BATHROOM_RADIATOR,
+        EVON_CLASS_BLIND,
+        EVON_CLASS_CLIMATE,
+        EVON_CLASS_HOME_STATE,
+        EVON_CLASS_INTERCOM_2N,
+        EVON_CLASS_INTERCOM_2N_CAM,
+        EVON_CLASS_LIGHT_DIM,
+        EVON_CLASS_SECURITY_DOOR,
+        EVON_CLASS_SMART_METER,
+        EVON_CLASS_VALVE,
+    )
+    from custom_components.evon.coordinator import processors as p
+
+    def room(_group):
+        return ""
+
+    return [
+        ("lights", EVON_CLASS_LIGHT_DIM, lambda d, i: p.process_lights(d, i, room)),
+        ("blinds", EVON_CLASS_BLIND, lambda d, i: p.process_blinds(d, i, room)),
+        ("climates", EVON_CLASS_CLIMATE, lambda d, i: p.process_climates(d, i, room, False)),
+        ("smart_meters", EVON_CLASS_SMART_METER, lambda d, i: p.process_smart_meters(d, i, room)),
+        ("air_quality", EVON_CLASS_AIR_QUALITY, lambda d, i: p.process_air_quality(d, i, room)),
+        ("valves", EVON_CLASS_VALVE, lambda d, i: p.process_valves(d, i, room)),
+        ("home_states", EVON_CLASS_HOME_STATE, lambda d, i: p.process_home_states(d, i)),
+        ("bathroom_radiators", EVON_CLASS_BATHROOM_RADIATOR, lambda d, i: p.process_bathroom_radiators(d, i, room)),
+        ("security_doors", EVON_CLASS_SECURITY_DOOR, lambda d, i: p.process_security_doors(d, i, room)),
+        ("intercoms", EVON_CLASS_INTERCOM_2N, lambda d, i: p.process_intercoms(d, i, room)),
+        ("cameras", EVON_CLASS_INTERCOM_2N_CAM, lambda d, i: p.process_cameras(d, i, room)),
+    ]
+
+
+_DETAIL_PROCESSOR_NAMES = [
+    "lights",
+    "blinds",
+    "climates",
+    "smart_meters",
+    "air_quality",
+    "valves",
+    "home_states",
+    "bathroom_radiators",
+    "security_doors",
+    "intercoms",
+    "cameras",
+]
+
+
+@pytest.mark.parametrize("name", _DETAIL_PROCESSOR_NAMES)
+class TestProcessorGuards:
+    """The 'skip unnamed / skip missing details' contract every processor keeps.
+
+    Unnamed instances are templates and unused channels; the poll never fetches
+    their details (AGENTS.md → Note #7), so a processor that did not skip them
+    would create bogus entities. A named instance whose detail GET failed is
+    skipped here; the coordinator carries its previous dict over.
+    """
+
+    def _processor(self, name):
+        return next((cls, call) for n, cls, call in _detail_processors() if n == name)
+
+    def test_named_instance_with_details_is_processed(self, name):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "Thing", "Group": ""}]
+        result = call({instance_id: {"CO2Value": 500}}, instances)
+        assert [e["id"] for e in result] == [instance_id]
+
+    def test_unnamed_instance_is_skipped(self, name):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "", "Group": ""}]
+        assert call({instance_id: {"CO2Value": 500}}, instances) == []
+
+    def test_named_instance_without_details_is_skipped(self, name, caplog):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "Thing", "Group": ""}]
+        with caplog.at_level("WARNING"):
+            assert call({}, instances) == []
+        assert instance_id in caplog.text
