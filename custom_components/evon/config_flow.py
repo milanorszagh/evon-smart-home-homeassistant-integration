@@ -21,7 +21,7 @@ from homeassistant.helpers.selector import (
 )
 import voluptuous as vol
 
-from .api import EvonApi, EvonApiError, EvonAuthError
+from .api import EvonApi, EvonApiError, EvonAuthError, EvonRateLimitError
 from .const import (
     CONF_BUTTON_DOUBLE_CLICK_DELAY,
     CONF_CONNECTION_TYPE,
@@ -363,6 +363,10 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         errors["base"] = "cannot_connect"
                 except AbortFlow:
                     raise
+                except EvonRateLimitError:
+                    # Throttled login (subclass of EvonAuthError): says nothing about
+                    # the credentials (NET-13).
+                    errors["base"] = "rate_limited"
                 except EvonAuthError:
                     errors["base"] = "invalid_auth"
                 except EvonApiError:
@@ -431,6 +435,10 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         errors["base"] = "cannot_connect"
                 except AbortFlow:
                     raise
+                except EvonRateLimitError:
+                    # Throttled login (subclass of EvonAuthError): says nothing about
+                    # the credentials (NET-13).
+                    errors["base"] = "rate_limited"
                 except EvonAuthError:
                     errors["base"] = "invalid_auth"
                 except EvonApiError:
@@ -526,6 +534,10 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         )
                     else:
                         errors["base"] = "cannot_connect"
+                except EvonRateLimitError:
+                    # Throttled login (subclass of EvonAuthError): says nothing about
+                    # the credentials (NET-13).
+                    errors["base"] = "rate_limited"
                 except EvonAuthError:
                     errors["base"] = "invalid_auth"
                 except EvonApiError:
@@ -631,6 +643,10 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         )
                     else:
                         errors["base"] = "cannot_connect"
+                except EvonRateLimitError:
+                    # Throttled login (subclass of EvonAuthError): says nothing about
+                    # the credentials (NET-13).
+                    errors["base"] = "rate_limited"
                 except EvonAuthError:
                     errors["base"] = "invalid_auth"
                 except EvonApiError:
@@ -706,6 +722,10 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         )
                     else:
                         errors["base"] = "cannot_connect"
+                except EvonRateLimitError:
+                    # Throttled login (subclass of EvonAuthError): says nothing about
+                    # the credentials (NET-13).
+                    errors["base"] = "rate_limited"
                 except EvonAuthError:
                     errors["base"] = "invalid_auth"
                 except EvonApiError:

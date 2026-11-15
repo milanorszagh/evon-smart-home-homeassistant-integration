@@ -377,6 +377,7 @@
     "error": {
       "cannot_connect": "Povezava z Evon Smart Home ni uspela",
       "invalid_auth": "Napačno uporabniško ime ali geslo",
+      "rate_limited": "Preveč poskusov prijave. Počakajte minuto in poskusite znova.",
       "invalid_host": "Neveljaven URL gostitelja. Prosimo vnesite veljaven IP naslov ali ime gostitelja.",
       "invalid_engine_id": "Neveljaven Engine ID. Mora biti 4-12 alfanumeričnih znakov.",
       "invalid_username": "Uporabniško ime ne sme biti prazno.",

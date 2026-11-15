@@ -377,6 +377,7 @@
     "error": {
       "cannot_connect": "No se pudo conectar a Evon Smart Home",
       "invalid_auth": "Nombre de usuario o contraseña inválidos",
+      "rate_limited": "Demasiados intentos de inicio de sesión. Espere un minuto e inténtelo de nuevo.",
       "invalid_host": "URL del host inválida. Ingrese una dirección IP o nombre de host válidos.",
       "invalid_engine_id": "Engine ID inválido. Debe tener 4-12 caracteres alfanuméricos.",
       "invalid_username": "El nombre de usuario no puede estar vacío.",

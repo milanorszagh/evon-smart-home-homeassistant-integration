@@ -1014,3 +1014,47 @@ async def test_flow_on_loaded_entry_reloads_exactly_once(
     assert result["type"] == "abort"
     assert result["reason"] == reason
     assert len(count_setups) == 2, f"expected one reload, got {len(count_setups) - 1}"
+
+
+def _failing_api(exc):
+    return AsyncMock(test_connection=AsyncMock(side_effect=exc))
+
+
+LOCAL_INPUT = {"host": "192.168.1.100", "username": TEST_USERNAME, "password": TEST_PASSWORD}
+REMOTE_INPUT = {"engine_id": "123456", "username": TEST_USERNAME, "password": TEST_PASSWORD}
+
+
+async def _user_flow_errors(hass, connection_type, user_input, api_mock):
+    from custom_components.evon.const import DOMAIN
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"connection_type": connection_type})
+    with patch("custom_components.evon.config_flow.EvonApi", return_value=api_mock):
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], user_input)
+    assert result["type"] == "form"
+    return result["errors"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flow", ["local", "remote", "reauth", "reconfigure_local", "reconfigure_remote"])
+async def test_login_rate_limit_is_not_reported_as_invalid_auth(hass, mock_config_entry_v2, mock_evon_api_class, flow):
+    """A throttled login says nothing about the credentials (NET-13): show rate_limited, not invalid_auth."""
+    from custom_components.evon.api import EvonRateLimitError
+
+    api_mock = _failing_api(EvonRateLimitError("Login rate limited: retry in 30s"))
+    if flow in ("local", "remote"):
+        errors = await _user_flow_errors(hass, flow, LOCAL_INPUT if flow == "local" else REMOTE_INPUT, api_mock)
+    else:
+        mock_config_entry_v2.add_to_hass(hass)
+        if flow == "reauth":
+            steps = [{"username": TEST_USERNAME, "password": "newpass"}]
+        elif flow == "reconfigure_local":
+            steps = [{"connection_type": "local"}, LOCAL_INPUT]
+        else:
+            steps = [{"connection_type": "remote"}, REMOTE_INPUT]
+        source = "reauth" if flow == "reauth" else "reconfigure"
+        result = await _run_flow_on_entry(hass, mock_config_entry_v2, source, steps, api_mock=api_mock)
+        assert result["type"] == "form"
+        errors = result["errors"]
+
+    assert errors == {"base": "rate_limited"}

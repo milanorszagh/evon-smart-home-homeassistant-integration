@@ -377,6 +377,7 @@
     "error": {
       "cannot_connect": "Nepodařilo se připojit k Evon Smart Home",
       "invalid_auth": "Neplatné uživatelské jméno nebo heslo",
+      "rate_limited": "Příliš mnoho pokusů o přihlášení. Počkejte prosím minutu a zkuste to znovu.",
       "invalid_host": "Neplatná URL hostitele. Prosím zadejte platnou IP adresu nebo hostname.",
       "invalid_engine_id": "Neplatné Engine ID. Musí obsahovat 4-12 alfanumerických znaků.",
       "invalid_username": "Uživatelské jméno nesmí být prázdné.",
