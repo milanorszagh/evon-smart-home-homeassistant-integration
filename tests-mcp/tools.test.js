@@ -84,7 +84,7 @@ global.fetch = async (url, options = {}) => {
     return json(api.details[m[1]]?.[m[2]] ?? null);
   }
   if (m && method === "POST") {
-    const custom = api.onMethod?.(m[1], m[2], body);
+    const custom = await api.onMethod?.(m[1], m[2], body);
     if (custom) return custom;
     return json(null);
   }
@@ -154,4 +154,30 @@ test("bathroom_radiator_control off toggles only when the radiator is on", async
 test("bathroom_radiator_control toggle sends Switch", async () => {
   await callTool("bathroom_radiator_control", { radiator_id: "BathroomRadiator1", action: "toggle" });
   assert.deepEqual(api.calls(), [{ path: "/api/instances/BathroomRadiator1/Switch", body: [] }]);
+});
+
+// ---------------------------------------------------------------------------
+// Bulk commands: the controller executes a session's commands one after another
+// (AGENTS.md Note #6), so the MCP server keeps at most 2 in flight, like HA.
+// ---------------------------------------------------------------------------
+
+test("controlAllDevices keeps at most 2 commands in flight and reports every device", async () => {
+  const { controlAllDevices } = await import(new URL("../dist/helpers.js", import.meta.url).href);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  api.onMethod = async (id) => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 10));
+    inFlight -= 1;
+    return id === "D3" ? new Response("", { status: 500 }) : undefined;
+  };
+  const devices = ["D1", "D2", "D3", "D4", "D5", "D6"].map((ID) => ({ ID, Name: `Dev ${ID}`, ClassName: "x", Group: "" }));
+  const results = await controlAllDevices(devices, "SwitchOff");
+  assert.equal(maxInFlight, 2);
+  assert.equal(results.length, 6);
+  assert.deepEqual(results.map((r) => r.split(":")[0]), devices.map((d) => d.Name), "results keep device order");
+  assert.match(results[2], /^Dev D3: failed \(.*500/);
+  assert.equal(results.filter((r) => r.endsWith(": success")).length, 5);
+  assert.deepEqual(new Set(api.calls().map((c) => c.path)), new Set(devices.map((d) => `/api/instances/${d.ID}/AmznTurnOff`)));
 });

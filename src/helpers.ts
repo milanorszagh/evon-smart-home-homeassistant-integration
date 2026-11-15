@@ -3,7 +3,7 @@
  */
 
 import { apiRequest, callMethod } from "./api-client.js";
-import { DEVICE_CLASSES } from "./constants.js";
+import { BULK_CONTROL_MAX_IN_FLIGHT, DEVICE_CLASSES } from "./constants.js";
 import type {
   EvonInstance,
   LightState,
@@ -137,22 +137,42 @@ export function filterHomeStates(instances: EvonInstance[]): EvonInstance[] {
   );
 }
 
+/**
+ * Run `fn` over `items` with at most `limit` calls in flight; results keep input order.
+ */
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * Send one command to each device. The controller executes a session's commands
+ * serially (AGENTS.md Note #6), so firing all at once only makes the tail of a large
+ * batch time out while it is still being executed. Like the HA integration
+ * (WS_CONTROL_MAX_IN_FLIGHT), keep BULK_CONTROL_MAX_IN_FLIGHT commands in flight.
+ */
 export async function controlAllDevices(
   devices: EvonInstance[],
   method: string,
   params: unknown[] = []
 ): Promise<string[]> {
-  return Promise.all(
-    devices.map(async (device) => {
-      try {
-        await callMethod(device.ID, method, params);
-        return `${device.Name}: success`;
-      } catch (error: unknown) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        return `${device.Name}: failed (${errorMsg})`;
-      }
-    })
-  );
+  return mapWithConcurrency(devices, BULK_CONTROL_MAX_IN_FLIGHT, async (device) => {
+    try {
+      await callMethod(device.ID, method, params);
+      return `${device.Name}: success`;
+    } catch (error: unknown) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      return `${device.Name}: failed (${errorMsg})`;
+    }
+  });
 }
 
 // Fetch functions with state
