@@ -892,3 +892,50 @@ class TestCoverErrorRollback:
             await getattr(cover, method)()
 
         _assert_no_optimistic(cover)
+
+
+class TestCoverOpenCloseAtEndStop:
+    """open on a fully open blind / close on a fully closed one (CTRL-6).
+
+    The blind does not move, so no movement event will ever confirm an optimistic
+    "opening"; the next command must be a real move, not a toggle-stop.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("evon_position", "first", "second", "second_api", "second_ha_position"),
+        [
+            (0, "async_open_cover", "async_close_cover", "close_blind", 0),
+            (100, "async_close_cover", "async_open_cover", "open_blind", 100),
+        ],
+    )
+    async def test_no_phantom_movement_and_next_command_is_real(
+        self, evon_position, first, second, second_api, second_ha_position
+    ):
+        cover = _make_unit_cover({**_BLIND_DATA, "position": evon_position})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await getattr(cover, first)()
+            # The command is still sent.
+            assert cover._api.open_blind.await_count + cover._api.close_blind.await_count == 1
+            assert cover.is_opening is False
+            assert cover.is_closing is False
+            cover._handle_coordinator_update()
+            assert cover._optimistic_state_set_at is None
+
+            await getattr(cover, second)()
+
+        getattr(cover._api, second_api).assert_awaited_once_with("blind_1")
+        assert cover.current_cover_position == second_ha_position
+        if second == "async_close_cover":
+            assert cover.is_closing is True
+        else:
+            assert cover.is_opening is True
+
+    @pytest.mark.asyncio
+    async def test_open_from_partly_open_still_shows_opening(self):
+        cover = _make_unit_cover()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await cover.async_open_cover()
+
+        assert cover.is_opening is True
+        assert cover.current_cover_position == 100

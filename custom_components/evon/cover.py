@@ -285,10 +285,14 @@ class EvonCover(EvonEntity, CoverEntity):
                 self._schedule_post_command_recheck(recheck_snapshot)
         else:
             # Blind is stopped - this will start opening
-            self._optimistic_position = 100
-            self._optimistic_is_moving = True  # Mark as moving so next click knows to stop
-            self._optimistic_direction = "opening"
             device_reported_target = self._device_reports_blind_target(data, position=0)
+            self._optimistic_position = 100
+            if not device_reported_target:
+                # Mark as moving so the next click knows to stop. Not when the blind
+                # already reports fully open: it will not move, nothing would confirm
+                # "opening", and a following close would be mistaken for a stop.
+                self._optimistic_is_moving = True
+                self._optimistic_direction = "opening"
             self._set_optimistic_timestamp()
             self.async_write_ha_state()
             try:
@@ -350,10 +354,12 @@ class EvonCover(EvonEntity, CoverEntity):
                 self._schedule_post_command_recheck(recheck_snapshot)
         else:
             # Blind is stopped - this will start closing
-            self._optimistic_position = 0
-            self._optimistic_is_moving = True  # Mark as moving so next click knows to stop
-            self._optimistic_direction = "closing"
             device_reported_target = self._device_reports_blind_target(data, position=100)
+            self._optimistic_position = 0
+            if not device_reported_target:
+                # See async_open_cover: no phantom "closing" at the end stop.
+                self._optimistic_is_moving = True
+                self._optimistic_direction = "closing"
             self._set_optimistic_timestamp()
             self.async_write_ha_state()
             try:
