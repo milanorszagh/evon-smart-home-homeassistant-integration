@@ -75,8 +75,6 @@ class EvonClimate(EvonEntity, ClimateEntity):
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     native_current_temperature = EntityData("current_temperature")
-    min_temp = EntityData("min_temp", default=DEFAULT_MIN_TEMP)
-    max_temp = EntityData("max_temp", default=DEFAULT_MAX_TEMP)
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
     _attr_preset_modes = PRESET_MODES
     # TURN_ON/TURN_OFF flags intentionally omitted — Evon climate cannot be turned
@@ -168,6 +166,24 @@ class EvonClimate(EvonEntity, ClimateEntity):
         return HVACAction.COOLING if is_cooling else HVACAction.HEATING
 
     current_humidity = EntityData("humidity", transform=lambda v: int(v) if v is not None else None)
+
+    @property
+    def min_temp(self) -> float:
+        """Return the minimum settable temperature.
+
+        Never None: HA's range check and the clamp in async_set_temperature compare
+        against it, so a climate whose data is missing falls back to the default.
+        """
+        data = self._get_data()
+        value = data.get("min_temp") if data else None
+        return DEFAULT_MIN_TEMP if value is None else value
+
+    @property
+    def max_temp(self) -> float:
+        """Return the maximum settable temperature (never None, see min_temp)."""
+        data = self._get_data()
+        value = data.get("max_temp") if data else None
+        return DEFAULT_MAX_TEMP if value is None else value
 
     @property
     def native_target_temperature(self) -> float | None:

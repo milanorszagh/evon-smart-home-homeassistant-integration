@@ -745,3 +745,26 @@ class TestClimateErrorRollback:
 
         assert climate.hvac_mode == HVACMode.HEAT
         assert climate._optimistic_state_set_at is None
+
+
+class TestClimateWithoutData:
+    """A climate whose instance vanished from the coordinator data (CTRL-10)."""
+
+    def test_min_max_temp_fall_back_to_defaults(self):
+        from custom_components.evon.const import DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP
+
+        climate = _make_climate()
+        climate.coordinator.get_entity_data.return_value = None
+
+        assert climate.min_temp == DEFAULT_MIN_TEMP
+        assert climate.max_temp == DEFAULT_MAX_TEMP
+
+    @pytest.mark.asyncio
+    async def test_set_temperature_does_not_raise_type_error(self):
+        climate = _make_climate()
+        climate.coordinator.get_entity_data.return_value = None
+
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_temperature(temperature=30.0)
+
+        climate._api.set_climate_temperature.assert_awaited_once_with("climate_1", 25.0)
