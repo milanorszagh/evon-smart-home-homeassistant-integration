@@ -28,7 +28,8 @@ _LOGGER = logging.getLogger(__name__)
 # The only names the recorder writes (``<safe camera name>_YYYYMMDD_HHMMSS.mp4``,
 # the same shape ``_scan_recordings`` lists). Anything else in the folder — e.g.
 # an .html/.svg uploaded via Samba — would be active content on the HA origin.
-_RECORDING_NAME = re.compile(r"[A-Za-z0-9_-]+_\d{8}_\d{6}\.mp4")
+# ``\w`` (not ``[A-Za-z0-9_]``): the recorder keeps Unicode letters (str.isalnum).
+_RECORDING_NAME = re.compile(r"[\w-]+_[0-9]{8}_[0-9]{6}\.mp4")
 
 
 class EvonRecordingsView(HomeAssistantView):

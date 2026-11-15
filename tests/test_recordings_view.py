@@ -52,6 +52,16 @@ async def test_serves_existing_recording_as_mp4(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_serves_recording_of_a_camera_with_non_ascii_name(tmp_path):
+    """The recorder keeps Unicode letters in the camera name (str.isalnum)."""
+    name = "Haustür_Kamera_20240115_190100.mp4"
+    _write(tmp_path / name)
+
+    response = await EvonRecordingsView(str(tmp_path)).get(_request(), name)
+    assert isinstance(response, web.FileResponse)
+
+
+@pytest.mark.asyncio
 async def test_filesystem_checks_run_in_the_executor(tmp_path):
     """Regression (MEDIA-9): resolve()/is_file() ran in the event loop."""
     _write(tmp_path / RECORDING)
