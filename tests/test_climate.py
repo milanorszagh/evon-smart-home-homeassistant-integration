@@ -768,3 +768,43 @@ class TestClimateWithoutData:
             await climate.async_set_temperature(temperature=30.0)
 
         climate._api.set_climate_temperature.assert_awaited_once_with("climate_1", 25.0)
+
+
+class TestClimateTemperatureConfirmation:
+    """The API sends the temperature rounded to 0.1 °C (CTRL-11)."""
+
+    @pytest.mark.asyncio
+    async def test_unrounded_command_is_confirmed_by_rounded_report(self):
+        climate = _make_climate()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_temperature(temperature=21.26)
+
+        assert climate.target_temperature == 21.3
+        _report(climate, target_temperature=21.3)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_target_temp is None
+        assert climate._optimistic_state_set_at is None
+
+    @pytest.mark.asyncio
+    async def test_float_noise_in_report_still_confirms(self):
+        climate = _make_climate()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_temperature(temperature=21.3)
+
+        _report(climate, target_temperature=21.300000001)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_target_temp is None
+
+    @pytest.mark.asyncio
+    async def test_different_report_keeps_optimistic(self):
+        climate = _make_climate()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await climate.async_set_temperature(temperature=23.0)
+
+        _report(climate, target_temperature=22.9)
+        climate._handle_coordinator_update()
+
+        assert climate._optimistic_target_temp == 23.0
+        assert climate._optimistic_state_set_at is not None

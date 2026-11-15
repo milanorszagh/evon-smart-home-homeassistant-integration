@@ -39,6 +39,10 @@ _LOGGER = logging.getLogger(__name__)
 # Preset modes list
 PRESET_MODES = [CLIMATE_PRESET_COMFORT, CLIMATE_PRESET_ECO, CLIMATE_PRESET_AWAY]
 
+# Half the 0.1 °C step the API sends: a reported target within this distance of
+# the commanded value confirms it (absorbs float noise in the controller's reply).
+TEMPERATURE_CONFIRM_TOLERANCE = 0.05
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -293,6 +297,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
             temperature = kwargs[ATTR_TEMPERATURE]
             # Clamp temperature to device min/max range
             temperature = max(self.min_temp, min(self.max_temp, float(temperature)))
+            # The API sends the value rounded to 0.1 °C; keep the optimistic value
+            # identical so the device's report can confirm it.
+            temperature = round(temperature, 1)
             # Set optimistic value immediately to prevent UI flicker
             self._optimistic_target_temp = temperature
             self._set_optimistic_timestamp()
@@ -382,7 +389,10 @@ class EvonClimate(EvonEntity, ClimateEntity):
 
             if self._optimistic_target_temp is not None:
                 actual_temp = data.get("target_temperature")
-                if actual_temp == self._optimistic_target_temp:
+                if (
+                    isinstance(actual_temp, int | float)
+                    and abs(actual_temp - self._optimistic_target_temp) < TEMPERATURE_CONFIRM_TOLERANCE
+                ):
                     self._optimistic_target_temp = None
                 else:
                     all_cleared = False
