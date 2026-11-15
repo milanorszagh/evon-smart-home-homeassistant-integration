@@ -259,22 +259,81 @@ class TestRecordingDuration:
             await recorder.async_stop()
 
     @pytest.mark.asyncio
-    async def test_max_duration_enforcement(self, recorder, mock_camera):
-        """Test recording stops when max duration is reached."""
-        # Use a very short max duration
-        # Mock the camera to return valid JPEG-like image quickly
-        small_jpeg = _create_test_jpeg()
-        mock_camera.async_camera_image = AsyncMock(return_value=small_jpeg)
+    async def test_max_duration_enforcement(self, recorder, mock_camera, mock_hass, tmp_path):
+        """The time limit stops the loop and finalizes through the real path."""
+        from custom_components.evon.camera_recorder import RecordingState
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
-            await recorder.async_start(max_duration=1)
-            # Wait for the recording loop to stop due to max duration
-            await asyncio.sleep(2.0)
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        mock_camera.async_camera_image = AsyncMock(return_value=_create_test_jpeg())
 
-            from custom_components.evon.camera_recorder import RecordingState
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=_fake_encode),
+        ):
+            await recorder.async_start(max_duration=0.05)
+            await asyncio.wait_for(recorder._task, timeout=5)
 
-            # Should have auto-stopped
-            assert recorder.state == RecordingState.IDLE
+        assert recorder.state == RecordingState.IDLE
+
+
+def _fake_encode(mp4_path: Path) -> None:
+    """Stand-in for the PyAV encoder (not installed in the test venv)."""
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    mp4_path.write_bytes(b"fake mp4")
+
+
+def _is_file(path: Path) -> bool:
+    return path.is_file()
+
+
+def _finished_events(mock_hass) -> list[dict]:
+    return [c.args[1] for c in mock_hass.bus.async_fire.call_args_list if c.args[0] == "evon_recording_finished"]
+
+
+class TestAutoStop:
+    """The max-duration auto-stop and the evon_recording_finished event (MEDIA-2)."""
+
+    async def _run_until_auto_stop(self, recorder, mock_hass, tmp_path, encode, image):
+        recorder._camera.async_camera_image = AsyncMock(return_value=image)
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        # A previous recording exists; the event must never report it again.
+        recorder._last_recording_path = str(tmp_path / "evon_recordings" / "Test_Camera_20200101_000000.mp4")
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=encode),
+        ):
+            await recorder.async_start(max_duration=0.05)
+            await asyncio.wait_for(recorder._task, timeout=5)
+
+    @pytest.mark.asyncio
+    async def test_event_reports_the_new_recording(self, recorder, mock_hass, tmp_path):
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _fake_encode, _create_test_jpeg())
+
+        events = _finished_events(mock_hass)
+        assert len(events) == 1
+        path = Path(events[0]["path"])
+        assert _is_file(path)
+        assert path.name != "Test_Camera_20200101_000000.mp4"
+        assert path.name.startswith("Test_Camera_")
+        assert events[0]["frames"] >= 1
+        assert recorder.last_recording_path == str(path)
+
+    @pytest.mark.asyncio
+    async def test_no_event_when_encoding_fails(self, recorder, mock_hass, tmp_path):
+        from homeassistant.exceptions import HomeAssistantError
+
+        def _broken_encode(mp4_path):
+            raise HomeAssistantError("encoder broke")
+
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _broken_encode, _create_test_jpeg())
+
+        assert _finished_events(mock_hass) == []
+
+    @pytest.mark.asyncio
+    async def test_no_event_when_no_frames_were_captured(self, recorder, mock_hass, tmp_path):
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _fake_encode, None)
+
+        assert _finished_events(mock_hass) == []
 
 
 class TestFrameCapture:

@@ -221,16 +221,18 @@ class EvonCameraRecorder:
                 self._camera.entity_id,
             )
             frame_count = len(self._frames)
-            await self._finalize_recording()
-            # Fire event for automations
-            self._hass.bus.async_fire(
-                f"{DOMAIN}_recording_finished",
-                {
-                    "entity_id": self._camera.entity_id,
-                    "path": self._last_recording_path,
-                    "frames": frame_count,
-                },
-            )
+            path = await self._finalize_recording()
+            # Fire event for automations, like a manual stop does: only for a
+            # recording that was actually written, and with ITS path (MEDIA-2).
+            if path:
+                self._hass.bus.async_fire(
+                    f"{DOMAIN}_recording_finished",
+                    {
+                        "entity_id": self._camera.entity_id,
+                        "path": path,
+                        "frames": frame_count,
+                    },
+                )
 
     async def _finalize_recording(self) -> str | None:
         """Encode captured frames to MP4 and optionally save JPEGs."""
