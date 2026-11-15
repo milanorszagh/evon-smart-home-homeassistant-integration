@@ -8,7 +8,7 @@
 > brightness=0 when off, and the 5 s post-command quiesce/recheck
 > (`POST_COMMAND_QUIESCE_PERIOD`, v1.22.0) that replaced the earlier always-refresh
 > on light/switch commands. Release-level history is in `CHANGELOG.md`.
-> Suite size when this file was last updated (1.25.0 review, 2026-11-15): 1895 Python tests, 91 Node tests
+> Suite size when this file was last updated (1.25.0 review, 2026-11-15): 1898 Python tests, 92 Node tests
 > (MCP server + Lovelace card); at v1.23.0 it was 1337 / 23.
 
 Deep code analysis performed on 2026-02-13 identified **74 issues** across the

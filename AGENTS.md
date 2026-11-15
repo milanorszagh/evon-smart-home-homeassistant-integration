@@ -944,7 +944,7 @@ Resources (`evon://lights`, `evon://blinds`, `evon://climate`, `evon://home_stat
 
 ## Unit Tests
 
-Tests are in the `tests/` directory (1895 tests at the 1.25.0 review), plus 91 Node tests in `tests-mcp/` (MCP server and Lovelace card):
+Tests are in the `tests/` directory (1898 tests at the 1.25.0 review), plus 92 Node tests in `tests-mcp/` (MCP server and Lovelace card):
 
 **Platform tests:**
 - `test_light.py` - Light entity tests
@@ -1005,7 +1005,7 @@ Tests are in the `tests/` directory (1895 tests at the 1.25.0 review), plus 91 N
 - `test_instance_id_extraction.py` - Instance ID extraction from unique_id tests
 - `test_translations.py` - strings.json ↔ translations/*.json parity (keys and `{placeholder}` names per string), selector/enum-state translatability (no HA needed)
 
-**Node tests (`tests-mcp/`, 91 tests, Node's built-in test runner):** MCP server — `api-client.test.js`, `api-relogin.test.js` (re-login after a `302 → /login` / 401 against a real loopback HTTP server), `helpers.test.js` (ID validation, device-class checks), `index.test.js`, `registry.test.js`, `stdio.test.js`, `tools.test.js` (every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and TS/Python method-map parity), `ws-client.test.js`, which exercise the compiled `dist/`; Lovelace card — `card.test.js`, which loads `custom_components/evon/www/evon-camera-recording-card.js` into a `node:vm` context with minimal DOM stand-ins (no browser). Run with `npm run build && npm run test:mcp`.
+**Node tests (`tests-mcp/`, 92 tests, Node's built-in test runner):** MCP server — `api-client.test.js`, `api-relogin.test.js` (re-login after a `302 → /login` / 401 against a real loopback HTTP server), `helpers.test.js` (ID validation, device-class checks), `index.test.js`, `registry.test.js`, `stdio.test.js`, `tools.test.js` (every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and TS/Python method-map parity), `ws-client.test.js`, which exercise the compiled `dist/`; Lovelace card — `card.test.js`, which loads `custom_components/evon/www/evon-camera-recording-card.js` into a `node:vm` context with minimal DOM stand-ins (no browser). Run with `npm run build && npm run test:mcp`.
 
 ### Test Architecture
 
@@ -1048,7 +1048,7 @@ Every action is pinned by commit SHA with a `# vX.Y.Z` comment (Renovate's `help
 4. `npm audit --audit-level=high` - npm security audit (fails the build). Steps 4–7 run in this order in the "Lint TypeScript" job on a Node **24 + 26** matrix (24 = the `engines` floor `>=24.22.1`, 26 = current LTS) with `check-latest: true`, so each run gets the newest patch release rather than the runner's cached Node
 5. `npm run lint` - TypeScript linting
 6. `npm run build` - TypeScript compilation
-7. `npm run test:mcp` - MCP server and Lovelace card tests (91 tests)
+7. `npm run test:mcp` - MCP server and Lovelace card tests (92 tests)
 8. `pip-audit` - Python dependency audit (advisory-only, `continue-on-error: true`; HA hard-pins its deps, so
    findings there are usually not fixable downstream)
 9. `pytest tests/ --cov=custom_components/evon --cov-fail-under=76` - Python tests (matrix: Python 3.14, Ubuntu + macOS); coverage below 76% fails the build; Codecov upload with `fail_ci_if_error: true`

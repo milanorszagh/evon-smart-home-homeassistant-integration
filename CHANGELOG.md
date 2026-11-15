@@ -222,7 +222,7 @@ Check these before updating:
 - Docs and example scripts use placeholders instead of a real Engine ID, LAN IP and local
   paths.
 - Full code and documentation review before 1.25.0 (findings and fixes in `REVIEW.md`):
-  tests grew from 1532 to 1895 Python and from 30 to 91 Node tests (new: MCP tool handlers
+  tests grew from 1532 to 1898 Python and from 30 to 92 Node tests (new: MCP tool handlers
   against a stubbed API, MCP re-login against a real HTTP server, translation placeholder
   parity); `ruff` is pinned in `requirements-test.txt` to the CI version; `npm audit fix`
   for the `hono` advisory; the deploy script no longer suggests that a reload picks up Python
