@@ -332,13 +332,31 @@ events; `climate.set_hvac_mode off` on Zi1 stayed Off/away past 40 s (ModeSaved 
 controller), restored to Eco afterwards; no errors. Physical press after the fix, by the maintainer: `Taster Licht WZ` → exactly one
 `single_press` at 09:08:36 and `light.licht_wz` on at 09:08:37, no other button events.
 
+### Second round of decisions (maintainer, 2026-11-15): items 3–8 fixed, `main` merged
+
+| Finding | Change | Commit(s) |
+|---|---|---|
+| COORD-20 | Unavailable after 10 min without fresh data (not while the WS is connected) | 3918a33 |
+| MEDIA-10, CTRL-10 | Entity unavailable when the coordinator does not report its instance | 51d25c7 |
+| COORD-NEW-2 | Weather station dropped after 10 min without a successful read | e5ce526 |
+| COORD-16 | Missing climate temperatures / blind position are unknown, not 0 / open; mode_saved default by the room's CoolingMode | c7667b0, e2ec7cb |
+| SETUP-7 | Services raise when every attempted call failed; unknown camera → ServiceValidationError | 32b5664 |
+| SETUP-15 | `evon.refresh` / `evon.reconnect_websocket` admin-only | 68d8ed8 |
+| MEDIA-6, MEDIA-14 | Active recordings saved on HA shutdown (20 s time box); camera ON_OFF dropped | 2e6716d |
+| I18N-1/2/4 | 13 sensor names, snapshot entity/device names and all user-facing errors translated (10 languages); entity IDs unchanged | 45a428a, b0ba847, 374cefc |
+
+Merged `origin/main` (Renovate #38–#42) in 3ab14bb; ruff pin aligned to 0.17.4. After the merge:
+1966 Python tests and 92 Node tests pass, ruff/eslint clean, `npm audit` 0 vulnerabilities; hassfest
+(Docker) reported 0 invalid integrations on the i18n branch. Not yet deployed to the live HA.
+Translations of the new strings (9 non-English locales) have not had a native-speaker review.
+
 ## What I could not check
 - During the review itself nothing was run against the live system; see the follow-up above
   for the live checks done afterwards. NET-1 / NET-6 remain unverified on hardware.
 - hassfest and HACS validation were not run locally (Docker); CI runs them.
 - The CI matrix (Ubuntu + macOS, Node 24 + 26) was not run; only macOS / Python 3.14.8 /
   local Node.
-- `main` gained Renovate PRs #38–#42 after this branch was cut; not merged here.
+- `main` gained Renovate PRs #38–#42 after this branch was cut; merged later (3ab14bb).
 
 ## Needs decision
 
@@ -347,12 +365,9 @@ controller), restored to Eco afterwards; no errors. Physical press after the fix
 | CTRL-5 | HVAC mode follows `IsOn`, so the HVAC-mode selector's choice reverts after 30 s | Won't fix (maintainer, 2026-07 and again 2026-11-15): the mode tile doubles as the heating indicator; presets are the intended control |
 | CTRL-1 | Blind-group open/close/stop use `Base.bBlind.*All` (moves every blind) while position/tilt target the group | Correct target depends on hardware behaviour of `<group>.Open`; on the reference system the only group contains every blind (incl. the partly broken master-bedroom one), so the current behaviour is equivalent there and `<group>.Open` could not be tried. Group members are listed in the group's `ConnectedBlinds` |
 | COORD-9 | `energy_today` lags ≤1 h (hourly statistics) and is `None` 00:00–01:00 | Changing it alters values existing users' dashboards show (Architecture Decision 5) |
-| COORD-20 | Cached data is served forever once the controller is down | Product decision (stale-but-available vs unavailable) |
 | MEDIA-11 | `energy_today` / `energy_this_month` are `TOTAL` without `last_reset` | Changing state class / adding `last_reset` changes recorded long-term statistics |
 | SETUP-3 | Reconfigure keeps the old `local_<host>` unique_id | Changing unique_ids of existing entries is a migration |
 | SETUP-11 | Unique_ids / device triggers not scoped per config entry | Changing the unique_id format breaks existing installs (Architecture Decision 9) |
-| SETUP-15 | `refresh` / `reconnect_websocket` callable by any HA user | Authorization change |
-| I18N-1/2/4 | 13 sensor names, snapshot names and all `HomeAssistantError` messages are hardcoded English | Moving names to `translation_key` changes the displayed entity names for every non-English user; adding an `exceptions` section touches every raise site |
 | I18N-7/8 | Lovelace card is English-only, dates via `strftime("%-b %-d")` | Feature work (card i18n) |
 | I18N-15 + terminology | Title vs sentence case in English; season/heating word choice, "volets"/"tapparelle", "Daheim" vs "Zuhause" | Brand-tone / wording judgement |
 | REPO-2 | `ha-deploy.sh` deletes the remote component before copying | Changes a tool that runs against the live host |
@@ -360,19 +375,12 @@ controller), restored to Eco afterwards; no errors. Physical press after the fix
 | History-2 | Make mypy blocking (119 errors) | CI policy |
 | History-3 | Delete the dead relay-switch path (`EvonSwitch`, `process_switches`, `ENTITY_TYPE_SWITCHES` mappings) | Listed as intentional in AGENTS.md Architecture Decision 3 |
 | SETUP-9 | Sync areas for existing devices without an area — implemented, then **reverted** (591e6b4) | HA cannot tell "user set no area" from "never had one", so the Evon room would return on every reload |
-| SETUP-7 (part 2) | Bulk / home-state / season services still swallow API errors with a warning | Raising when every entry failed changes user-visible service semantics |
 | SETUP-13/16/17 | Remaining low setup findings (see review/audit_setup.md) | Not attempted |
-| MEDIA-6 | A recording in progress is lost on HA shutdown | Needs the STOP listener plus a time-boxed encode on shutdown — behaviour choice |
 | MEDIA-7 | Frame buffer capped by count (7200) only, up to 5 MB each | A byte cap needs a chosen limit |
-| MEDIA-10 | Missing door/intercom instance shows *unknown* (verified), not *unavailable* | Product decision on availability semantics (same as CTRL-10 general part) |
-| MEDIA-14 | Camera `ON_OFF` feature does nothing visible | Drop the feature (removes `camera.turn_off`) or make turn-off stop image requests |
 | MEDIA-16, 21–24 | Remaining low media findings | Not attempted |
-| CTRL-10 (general) | `available` ignores a missing per-entity instance; `EntityData` returns None instead of its default | Changes availability of every platform |
 | CTRL-13 rest / CTRL-14 / CTRL-15 | Unreachable defensive branches, duplicated platform logic, typing | Refactor |
 | COORD-10 (midnight) | Month slice can be off by one day if the controller shifts its array after midnight | Needs the controller's shift timing |
-| COORD-16 (rest) | Climate temperatures default to 0, `mode_saved` to 4 in cooling, missing blind position = open | Defaults affect displayed state; recommended: `None` for the temperatures |
 | COORD-19/21 | `Base.bLight` fetched but unused; season mode poll-only (no WS subscription) | Hardware-dependent |
-| COORD-NEW-2 | Weather data can stay stale indefinitely while a station keeps failing | Same product question as COORD-20 |
 | NET-12 | Climate min/max derivation duplicated in ws_mappings and the processor | Refactor |
 | TQ-NET-11, TQ-COORD-13, TQ-SETUP-7/9 | Duplicated mapping tests; `test_processors.py` mixes topics and string checks | Large test reorganisation |
 | MCP-17/20/22 | MCP shutdown hook design; lint `*.mjs`; custom home states / season tool | Architecture / CI scope / features |
