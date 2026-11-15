@@ -718,6 +718,15 @@ class EvonOptionsFlow(config_entries.OptionsFlow):
                     flat_data.update(value)
                 else:
                     flat_data[key] = value
+            # Stored non-dimmable IDs the dropdown could not offer (light missing
+            # from this poll, or now reported as on/off by hardware) are kept, like
+            # the settings of a hidden section.
+            hidden_non_dimmable = getattr(self, "_hidden_non_dimmable", [])
+            if hidden_non_dimmable and CONF_NON_DIMMABLE_LIGHTS in flat_data:
+                flat_data[CONF_NON_DIMMABLE_LIGHTS] = [
+                    *flat_data[CONF_NON_DIMMABLE_LIGHTS],
+                    *(i for i in hidden_non_dimmable if i not in flat_data[CONF_NON_DIMMABLE_LIGHTS]),
+                ]
             return self.async_create_entry(title="", data=flat_data)
 
         current_interval = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -768,8 +777,12 @@ class EvonOptionsFlow(config_entries.OptionsFlow):
             vol.Required(CONF_SYNC_AREAS, default=current_sync_areas): bool,
         }
 
+        # The selector rejects any value it does not offer, so a stale stored ID in
+        # the default would make every submit fail validation (SETUP-4).
+        self._hidden_non_dimmable = [i for i in current_non_dimmable if i not in light_options]
         if light_options:
-            schema_dict[vol.Optional(CONF_NON_DIMMABLE_LIGHTS, default=current_non_dimmable)] = SelectSelector(
+            visible_non_dimmable = [i for i in current_non_dimmable if i in light_options]
+            schema_dict[vol.Optional(CONF_NON_DIMMABLE_LIGHTS, default=visible_non_dimmable)] = SelectSelector(
                 SelectSelectorConfig(
                     options=[{"value": k, "label": v} for k, v in light_options.items()],
                     multiple=True,
