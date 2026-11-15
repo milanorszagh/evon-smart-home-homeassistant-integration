@@ -172,6 +172,36 @@ test("the stopwatch keeps running after the popup is closed and reopened during 
   }
 });
 
+function liveClock(attributes) {
+  const Clock = loadCard()["evon-live-clock"];
+  const clock = new Clock();
+  clock._root = { textContent: "", style: {} };
+  clock.setConfig({ entity: "camera.door" });
+  // last_updated is "now": the clock must ignore it and use the frame time.
+  clock.hass = { states: { "camera.door": { last_updated: new Date().toISOString(), attributes } } };
+  return clock;
+}
+
+test("live clock shows the frame's capture time and age from image_last_updated", () => {
+  const frame = new Date(Date.now() - 20_000);
+  const clock = liveClock({ image_last_updated: frame.toISOString() });
+  const p = (n) => String(n).padStart(2, "0");
+  const hhmmss = `${p(frame.getHours())}:${p(frame.getMinutes())}:${p(frame.getSeconds())}`;
+
+  assert.match(clock._root.textContent, new RegExp(`^${hhmmss} · (19|20|21)s ago$`));
+  assert.equal(clock._root.style.color, "#ff8a80", "older than 15 s is red");
+});
+
+test("live clock colours: white up to 5 s, amber up to 15 s", () => {
+  assert.equal(liveClock({ image_last_updated: new Date().toISOString() })._root.style.color, "#fff");
+  const amber = liveClock({ image_last_updated: new Date(Date.now() - 10_000).toISOString() });
+  assert.equal(amber._root.style.color, "#ffd54f");
+});
+
+test("live clock without a frame says so instead of showing the wall clock", () => {
+  assert.equal(liveClock({})._root.textContent, "no frame");
+});
+
 test("the stopwatch does not start on reattach when nothing is recording", () => {
   const Card = loadCard()["evon-camera-recording-card"];
   const card = new Card();
