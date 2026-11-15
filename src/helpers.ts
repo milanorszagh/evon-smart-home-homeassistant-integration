@@ -283,14 +283,17 @@ export async function fetchRadiatorsWithState(): Promise<RadiatorWithState[]> {
     radiators.map(async (radiator) => {
       try {
         const details = await apiRequest<BathroomRadiatorState>(`/instances/${sanitizeId(radiator.ID)}`);
-        // NextSwitchPoint is in hours-and-fraction format (e.g. 1.5 = 1 hour 30 minutes)
-        const hoursRemaining = details.data.NextSwitchPoint ?? -1;
+        // NextSwitchPoint is the time left in minutes, with a fraction (29.5 = 29 min
+        // 30 s; DEVELOPMENT.md, switch.py). Shown as M:SS.
+        const minutesRemaining = details.data.NextSwitchPoint ?? -1;
+        const wholeMinutes = Math.floor(minutesRemaining);
+        const seconds = Math.floor((minutesRemaining % 1) * 60).toString().padStart(2, "0");
         return {
           id: radiator.ID,
           name: details.data.Name || radiator.Name,
           isOn: details.data.Output ?? false,
-          timeRemaining: hoursRemaining > 0 ? `${Math.floor(hoursRemaining)}:${Math.floor((hoursRemaining % 1) * 60).toString().padStart(2, '0')}` : null,
-          timeRemainingMins: hoursRemaining > 0 ? Math.round(hoursRemaining * 10) / 10 : null,
+          timeRemaining: minutesRemaining > 0 ? `${wholeMinutes}:${seconds}` : null,
+          timeRemainingMins: minutesRemaining > 0 ? Math.round(minutesRemaining * 10) / 10 : null,
           durationMins: details.data.EnableForMins ?? 30,
           permanentlyOn: details.data.PermanentlyOn ?? false,
           permanentlyOff: details.data.PermanentlyOff ?? false,

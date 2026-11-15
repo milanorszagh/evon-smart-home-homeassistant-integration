@@ -160,6 +160,19 @@ test("bathroom_radiator_control toggle sends Switch", async () => {
   assert.deepEqual(api.calls(), [{ path: "/api/instances/BathroomRadiator1/Switch", body: [] }]);
 });
 
+test("list_bathroom_radiators shows NextSwitchPoint (minutes) as M:SS", async () => {
+  api.details.BathroomRadiator1 = { Name: "Towel rail", Output: true, NextSwitchPoint: 29.5, EnableForMins: 30 };
+  let [radiator] = JSON.parse(await callTool("list_bathroom_radiators"));
+  assert.equal(radiator.timeRemaining, "29:30");
+  assert.equal(radiator.timeRemainingMins, 29.5);
+  assert.equal(radiator.isOn, true);
+
+  api.details.BathroomRadiator1.NextSwitchPoint = 0;
+  [radiator] = JSON.parse(await callTool("list_bathroom_radiators"));
+  assert.equal(radiator.timeRemaining, null);
+  assert.equal(radiator.timeRemainingMins, null);
+});
+
 // ---------------------------------------------------------------------------
 // evon://summary
 // ---------------------------------------------------------------------------

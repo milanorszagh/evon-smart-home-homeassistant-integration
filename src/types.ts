@@ -88,6 +88,7 @@ export interface RadiatorWithState {
   id: string;
   name: string;
   isOn: boolean;
+  /** Time left as M:SS (minutes:seconds) */
   timeRemaining: string | null;
   timeRemainingMins: number | null;
   durationMins: number;
