@@ -237,6 +237,72 @@ test("call_method params are a short list of scalars (MCP-8)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// call_method: per device kind, only the documented working methods (MCP-7).
+// ---------------------------------------------------------------------------
+
+test("call_method sends documented methods per device kind, translated to HTTP names", async () => {
+  const cases = [
+    ["SC1_M01.Light1", "SwitchOn", undefined, "/api/instances/SC1_M01.Light1/AmznTurnOn", []],
+    ["SC1_M01.Light1", "SwitchOff", undefined, "/api/instances/SC1_M01.Light1/AmznTurnOff", []],
+    ["SC1_M01.Light1", "BrightnessSetScaled", [40], "/api/instances/SC1_M01.Light1/AmznSetBrightness", [40]],
+    ["SC1_M09.Blind1", "SetPosition", [30], "/api/instances/SC1_M09.Blind1/AmznSetPercentage", [30]],
+    ["SC1_M09.Blind1", "SetAngle", [50], "/api/instances/SC1_M09.Blind1/SetAngle", [50]],
+    ["SC1_M09.Blind1", "Open", undefined, "/api/instances/SC1_M09.Blind1/Open", []],
+    ["SC1_M09.Blind1", "Close", undefined, "/api/instances/SC1_M09.Blind1/Close", []],
+    ["SC1_M09.Blind1", "Stop", undefined, "/api/instances/SC1_M09.Blind1/Stop", []],
+    ["ClimateControlUniversal1", "WriteDayMode", undefined, "/api/instances/ClimateControlUniversal1/WriteDayMode", []],
+    ["ClimateControlUniversal1", "WriteNightMode", undefined, "/api/instances/ClimateControlUniversal1/WriteNightMode", []],
+    ["Clima2", "WriteFreezeMode", undefined, "/api/instances/Clima2/WriteFreezeMode", []],
+    ["Clima2", "WriteCurrentSetTemperature", [21.5], "/api/instances/Clima2/WriteCurrentSetTemperature", [21.5]],
+    ["BathroomRadiator1", "SwitchOneTime", undefined, "/api/instances/BathroomRadiator1/SwitchOneTime", []],
+    ["BathroomRadiator1", "Switch", undefined, "/api/instances/BathroomRadiator1/Switch", []],
+  ];
+  for (const [instance_id, method, params, path, body] of cases) {
+    api.reset();
+    await callTool("call_method", { instance_id, method, params });
+    assert.deepEqual(api.calls(), [{ path, body }], `${instance_id}.${method}`);
+  }
+});
+
+test("call_method refuses methods that are not documented for the device kind", async () => {
+  const refused = [
+    ["SC1_M01.Light1", "Switch"], // TRAP #2: may toggle
+    ["SC1_M01.Light1", "SetValue"],
+    ["SC1_M01.Light1", "AmznTurnOn"],
+    ["SC1_M01.Light1", "GetValue"],
+    ["SC1_M01.Light1", "Toggle"],
+    ["SC1_M01.Light1", "WriteDayMode"],
+    ["SC1_M09.Blind1", "MoveUp"],
+    ["SC1_M09.Blind1", "MoveToPosition"], // WebSocket only
+    ["SC1_M09.Blind1", "SwitchOn"],
+    ["Clima2", "SetTemperature"],
+    ["BathroomRadiator1", "SwitchOnFor"],
+    ["BathroomRadiator1", "SwitchOff"],
+  ];
+  for (const [instance_id, method] of refused) {
+    api.reset();
+    await assert.rejects(callTool("call_method", { instance_id, method }), /not allowed/, `${instance_id}.${method}`);
+    assert.deepEqual(api.calls(), [], `nothing sent for ${instance_id}.${method}`);
+  }
+});
+
+test("call_method refuses non-device instances even with an allowed method name", async () => {
+  for (const [instance_id, method] of [
+    ["Intercom2N1000.DoorSwitch", "SwitchOn"],
+    ["Door1", "Open"],
+    ["HomeStateNight", "SwitchOn"],
+    ["SmartCOM.Light.LightDim", "SwitchOn"], // unnamed template
+  ]) {
+    api.reset();
+    await assert.rejects(callTool("call_method", { instance_id, method }), /cannot be controlled|Unknown instance/, instance_id);
+    assert.deepEqual(api.calls(), [], `nothing sent to ${instance_id}`);
+  }
+  await assert.rejects(callTool("call_method", { instance_id: "HomeStateNight", method: "SwitchOnFor", params: ["2"] }));
+  await assert.rejects(callTool("call_method", { instance_id: "SC1_M01.Light1", method: "SwitchOn/../x" }));
+  assert.deepEqual(api.calls(), []);
+});
+
+// ---------------------------------------------------------------------------
 // light_control_all: one Base.ehLight group command. The per-light fallback only
 // runs when the controller provably rejected the group command (an HTTP error
 // reply); after a timeout the command may already be executing (AGENTS.md Note #6).
