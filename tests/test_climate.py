@@ -826,3 +826,23 @@ async def test_set_temperature_with_hvac_mode_sets_the_mode_first():
     assert calls == ["mode", "temperature"]
     assert climate.hvac_mode == HVACMode.OFF
     assert climate.target_temperature == 21.0
+
+
+@pytest.mark.parametrize(
+    ("is_on", "is_cooling", "cooling_enabled"),
+    [
+        (True, True, False),  # cooling season, room has cooling disabled
+        (True, True, True),
+        (True, False, False),
+        (True, False, True),
+        (False, True, False),
+        (False, False, False),
+    ],
+)
+def test_hvac_mode_is_always_one_of_hvac_modes(is_on, is_cooling, cooling_enabled):
+    """HA requires the state to be in hvac_modes (CTRL-12)."""
+    climate = _make_climate(
+        {**_CLIMATE_DATA, "is_on": is_on, "is_cooling": is_cooling, "cooling_enabled": cooling_enabled}
+    )
+
+    assert climate.hvac_mode in climate.hvac_modes

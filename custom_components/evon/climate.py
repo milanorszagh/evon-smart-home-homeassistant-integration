@@ -117,7 +117,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
     def hvac_modes(self) -> list[HVACMode]:
         """Return the list of available HVAC modes."""
         data = self._get_data()
-        if data and data.get("cooling_enabled"):
+        # COOL is also listed while the room reports CoolingMode (it mirrors the
+        # global season), so the hvac_mode the entity reports is always offered.
+        if data and (data.get("cooling_enabled") or data.get("is_cooling")):
             return [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
         return [HVACMode.HEAT, HVACMode.OFF]
 
