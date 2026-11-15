@@ -31,13 +31,18 @@ export async function performLogin(
         "x-elocs-password": password,
       },
       signal: controller.signal,
+      // Never follow a redirect: the token is in this response's headers, and a
+      // followed redirect would replace them with the target page's.
+      redirect: "manual",
     });
 
-    if (!response.ok) {
+    const token = response.headers.get("x-elocs-token");
+    const isRedirect = response.status >= 300 && response.status < 400;
+    // The controller may hand out the token on a redirect (the HA WS login accepts it).
+    if (!response.ok && !(isRedirect && token)) {
       throw new Error(`Login failed: ${response.status} ${response.statusText}`);
     }
 
-    const token = response.headers.get("x-elocs-token");
     if (!token) {
       throw new Error("No token received from login");
     }
