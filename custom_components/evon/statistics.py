@@ -54,7 +54,7 @@ except ImportError:
     StatisticMeanType = None  # Older HA versions without StatisticMeanType
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, slugify
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -120,6 +120,27 @@ async def import_energy_statistics(
     if not force and is_import_rate_limited(hass, meter_id):
         return
 
+    # Record the attempt before the work: a failing import (invalid id, recorder
+    # error) must be rate-limited too, or every meter WS event (every few
+    # seconds) would start another one.
+    _get_last_import_times(hass)[meter_id] = dt_util.now()
+
+    try:
+        await _import_all(hass, meter_id, meter_name, energy_data_month, feed_in_data_month, energy_data_year)
+    except Exception:
+        # Fire-and-forget task: log instead of leaving an unhandled task exception.
+        _LOGGER.warning("Energy statistics import for %s failed", meter_id, exc_info=True)
+
+
+async def _import_all(
+    hass: HomeAssistant,
+    meter_id: str,
+    meter_name: str,
+    energy_data_month: list[float],
+    feed_in_data_month: list[float] | None,
+    energy_data_year: list[float] | None,
+) -> None:
+    """Import the daily, feed-in and monthly statistics of one meter."""
     _LOGGER.debug(
         "Importing energy statistics for %s with %d days of data",
         meter_id,
@@ -136,8 +157,11 @@ async def import_energy_statistics(
         _LOGGER.debug("Recorder not available, skipping statistics import")
         return
 
-    # Normalize meter_id for statistic_id (lowercase, no special chars)
-    safe_meter_id = meter_id.lower().replace(".", "_")
+    # statistic_id must be "<domain>:<slug>" (no "-", "__" or leading/trailing
+    # "_"). slugify keeps the ids the old lowercase/"."->"_" mapping produced
+    # for typical instance IDs byte-identical (SC1_M07.SmartMeter1 ->
+    # sc1_m07_smartmeter1), so stored statistics keep their id.
+    safe_meter_id = slugify(meter_id)
 
     # Import consumption statistics
     await _import_meter_statistics(
@@ -164,9 +188,6 @@ async def import_energy_statistics(
             name=f"{meter_name} Monthly Energy",
             monthly_values=energy_data_year,
         )
-
-    # Update last import time for rate limiting
-    _get_last_import_times(hass)[meter_id] = dt_util.now()
 
 
 async def _async_get_stored_sum(hass: HomeAssistant, statistic_id: str, at: datetime) -> float:

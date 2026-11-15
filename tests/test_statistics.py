@@ -759,3 +759,49 @@ class TestImportAcrossDays:
         assert starts[1] == datetime(2025, 12, 1, tzinfo=_VIENNA)
         assert starts[-1] == datetime(2026, 11, 1, tzinfo=_VIENNA)
         assert len(starts) == 13
+
+
+class TestImportFailureHandling:
+    """COORD-12: an invalid statistic id or any other import error must neither
+    escape the fire-and-forget task nor be retried on every meter WS event."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("meter_id", "expected"),
+        [
+            # Existing ids stay byte-identical (stored statistics keep their id).
+            ("SmartMeter3006939", "evon:energy_smartmeter3006939"),
+            ("SC1_M07.SmartMeter1", "evon:energy_sc1_m07_smartmeter1"),
+            # Ids that used to produce an invalid statistic_id.
+            ("Meter-1__x_", "evon:energy_meter_1_x"),
+            ("_Meter.", "evon:energy_meter"),
+        ],
+    )
+    async def test_statistic_id_is_valid(self, meter_id, expected):
+        from homeassistant.components.recorder.statistics import valid_statistic_id
+
+        mock_add = MagicMock()
+        with (
+            patch("custom_components.evon.statistics.get_instance", return_value=_make_recorder_mock()),
+            patch("custom_components.evon.statistics.async_add_external_statistics", mock_add),
+        ):
+            await import_energy_statistics(_make_hass(), meter_id, "Meter", [1.0], force=True)
+        statistic_id = mock_add.call_args[0][1]["statistic_id"]
+        assert statistic_id == expected
+        assert valid_statistic_id(statistic_id)
+
+    @pytest.mark.asyncio
+    async def test_failed_import_does_not_raise_and_is_rate_limited(self):
+        from custom_components.evon.statistics import is_import_rate_limited
+
+        hass = _make_hass()
+        mock_add = MagicMock(side_effect=ValueError("Invalid statistic_id"))
+        with (
+            patch("custom_components.evon.statistics.get_instance", return_value=_make_recorder_mock()),
+            patch("custom_components.evon.statistics.async_add_external_statistics", mock_add),
+        ):
+            await import_energy_statistics(hass, "Meter1", "Meter", [1.0])
+            assert is_import_rate_limited(hass, "Meter1")
+            # The next meter event within the hour does not try again.
+            await import_energy_statistics(hass, "Meter1", "Meter", [1.0])
+        assert mock_add.call_count == 1
