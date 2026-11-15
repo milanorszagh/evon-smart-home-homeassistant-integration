@@ -838,6 +838,16 @@ class TestSmartMeterProcessor:
 
         assert meters[0]["energy"] is None
 
+    def test_missing_feed_in_energy_is_unknown_not_zero(self):
+        """COORD-16 (feed-in): `feed_in_energy` also feeds a total_increasing sensor,
+        so a payload without `FeedInEnergy` must not report 0 (a meter reset)."""
+        from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
+
+        instances = [{"ID": "meter_1", "ClassName": "Energy.SmartMeter", "Name": "Meter", "Group": ""}]
+        meters = process_smart_meters({"meter_1": {"PowerActual": 100}}, instances, lambda g: "")
+
+        assert meters[0]["feed_in_energy"] is None
+
     def test_process_smart_meters(self):
         """Test smart meter processor extracts data correctly."""
         from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
