@@ -1812,6 +1812,31 @@ class TestPollDetailFailures:
         with pytest.raises(ConfigEntryAuthFailed):
             await coordinator._async_update_data()
 
+    async def test_forbidden_instance_is_a_per_instance_miss_not_reauth(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """A 403 on one object means the user may not read that object, not that the
+        credentials are wrong: new credentials cannot fix it, so it must not start
+        reauth on every poll. The other instances still update."""
+        from custom_components.evon.api import EvonForbiddenError
+
+        coordinator = await self._setup(hass, mock_config_entry)
+
+        def _get_instance(instance_id):
+            if instance_id == "light_1":
+                raise EvonForbiddenError("Access forbidden")
+            return MOCK_INSTANCE_DETAILS.get(instance_id, {})
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=_get_instance)
+        result = await coordinator._async_update_data()
+
+        assert coordinator._consecutive_failures == 0
+        assert result is not None
+        assert coordinator.last_poll_had_partial_failures is True
+
     async def test_rate_limit_on_detail_fetch_keeps_cache_without_reauth(
         self,
         hass: HomeAssistant,

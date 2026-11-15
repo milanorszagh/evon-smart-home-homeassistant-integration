@@ -1507,8 +1507,13 @@ class TestApiErrorHandling:
 
         api_with_token._session = mock_session
 
-        with pytest.raises(EvonAuthError, match="Access forbidden"):
+        with pytest.raises(EvonAuthError, match="Access forbidden") as exc_info:
             await api_with_token._request("GET", "/instances")
+        # A 403 on an API call is a missing permission on that object, kept
+        # distinguishable from a credential failure (the poll treats it as a miss).
+        from custom_components.evon.api import EvonForbiddenError
+
+        assert isinstance(exc_info.value, EvonForbiddenError)
 
     @pytest.mark.asyncio
     async def test_request_404_not_found(self, api_with_token):
@@ -2104,6 +2109,10 @@ class TestLoginErrorHandling:
         with pytest.raises(EvonAuthError) as exc_info:
             await api.login()
         assert not isinstance(exc_info.value, EvonRateLimitError)
+        # A rejected login is a credential failure, never the per-object 403 type.
+        from custom_components.evon.api import EvonForbiddenError
+
+        assert not isinstance(exc_info.value, EvonForbiddenError)
 
 
 class TestDebugLogging:

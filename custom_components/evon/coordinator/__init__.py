@@ -27,6 +27,7 @@ from ..api import (
     EvonApiError,
     EvonAuthError,
     EvonConnectionError,
+    EvonForbiddenError,
     EvonRateLimitError,
     validate_instance_id,
 )
@@ -285,6 +286,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 async with detail_semaphore:
                     try:
                         return iid, await self.api.get_instance(iid)
+                    except EvonForbiddenError as err:
+                        # No read permission on this one object: a per-instance
+                        # miss. Reauth cannot fix it and would loop every poll.
+                        _LOGGER.warning("No permission to read instance %s: %s", iid, err)
+                        return iid, None
                     except EvonAuthError as err:
                         # Not a per-instance miss: re-raised after the gather so
                         # it reaches reauth (or the rate-limit cache path).

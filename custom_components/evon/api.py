@@ -177,6 +177,15 @@ class EvonRateLimitError(EvonAuthError):
     """
 
 
+class EvonForbiddenError(EvonAuthError):
+    """An API call was refused with 403: the user may not access that object.
+
+    Subclass of EvonAuthError for existing handlers, but distinguishable: a
+    per-object permission gap is not a credential failure, and re-entering the
+    credentials (reauth) cannot fix it. A rejected *login* stays EvonAuthError.
+    """
+
+
 class EvonConnectionError(EvonApiError):
     """Exception for connection errors."""
 
@@ -531,7 +540,7 @@ class EvonApi:
                 if response.status == 400:
                     raise EvonApiError(f"Bad request ({reason}): invalid data sent to {endpoint}")
                 if response.status == 403:
-                    raise EvonAuthError(f"Access forbidden ({reason}) - check user permissions")
+                    raise EvonForbiddenError(f"Access forbidden ({reason}) - check user permissions")
                 if response.status == 404:
                     raise EvonApiError(f"Resource not found ({reason}): {endpoint}")
                 if response.status == 429:
