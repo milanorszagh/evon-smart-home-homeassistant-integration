@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-from pathlib import Path
-import textwrap
 import time
 import types
 from unittest.mock import MagicMock
@@ -12,38 +9,34 @@ from unittest.mock import MagicMock
 import pytest
 
 
-def _load_ws_method():
-    """Load _handle_ws_values_changed from source and compile it.
+def make_ws_coordinator():
+    """A coordinator stand-in with the REAL WS handler and button wiring bound.
 
-    The conftest mocks homeassistant.helpers.update_coordinator.DataUpdateCoordinator,
-    which means EvonDataUpdateCoordinator becomes a MagicMock. We extract the method
-    from source and compile it with the required namespace.
-
-    The method contains a `from ..ws_mappings import ...` statement. Since we compile
-    it outside of its package, we replace that import with direct references injected
-    into the namespace.
+    ``MagicMock(spec=EvonDataUpdateCoordinator)`` keeps unknown attribute names
+    an error; the methods under test are the production ones, so coverage and
+    renames are seen (an ast/exec copy hid both).
     """
-    source_path = str(
-        Path(__file__).resolve().parent.parent / "custom_components" / "evon" / "coordinator" / "__init__.py"
-    )
-    with open(source_path) as f:
-        source = f.read()
+    from custom_components.evon.coordinator import EvonDataUpdateCoordinator
 
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_handle_ws_values_changed":
-            lines = source.splitlines()
-            func_lines = lines[node.lineno - 1 : node.end_lineno]
-            func_source = "\n".join(func_lines)
-            func_source = textwrap.dedent(func_source)
-            # Replace the relative import with globals lookup
-            func_source = func_source.replace(
-                "from ..ws_mappings import CLASS_TO_TYPE, ws_to_coordinator_data",
-                "CLASS_TO_TYPE = _CLASS_TO_TYPE; ws_to_coordinator_data = _ws_to_coordinator_data",
-            )
-            return func_source
-
-    raise RuntimeError("Could not find _handle_ws_values_changed in source")
+    obj = MagicMock(spec=EvonDataUpdateCoordinator)
+    obj.data = None
+    obj._data_index = {}
+    obj._ws_update_timestamps = {}
+    obj._ws_key_update_timestamps = {}
+    obj._button_detector = None
+    obj._button_double_click_delay = 0.8
+    obj.hass = MagicMock()
+    obj._maybe_import_energy_statistics = MagicMock()
+    for name in (
+        "_handle_ws_values_changed",
+        "_replace_entity",
+        "_get_button_detector",
+        "_handle_button_press",
+        "_button_press_timeout",
+        "_fire_button_event",
+    ):
+        setattr(obj, name, types.MethodType(getattr(EvonDataUpdateCoordinator, name), obj))
+    return obj
 
 
 class TestCopyOnWriteWSUpdates:
@@ -51,47 +44,8 @@ class TestCopyOnWriteWSUpdates:
 
     @pytest.fixture
     def coordinator_and_method(self):
-        """Create a coordinator-like object with the real WS handler bound."""
-        from custom_components.evon.const import (
-            DOMAIN,
-            ENTITY_TYPE_BUTTON_EVENTS,
-            ENTITY_TYPE_INTERCOMS,
-            ENTITY_TYPE_SMART_METERS,
-        )
-        from custom_components.evon.ws_mappings import CLASS_TO_TYPE, ws_to_coordinator_data
-
-        func_source = _load_ws_method()
-
-        # Build namespace with all required names
-        ns = {
-            "_LOGGER": MagicMock(),
-            "ENTITY_TYPE_BUTTON_EVENTS": ENTITY_TYPE_BUTTON_EVENTS,
-            "ENTITY_TYPE_INTERCOMS": ENTITY_TYPE_INTERCOMS,
-            "ENTITY_TYPE_SMART_METERS": ENTITY_TYPE_SMART_METERS,
-            "DOMAIN": DOMAIN,
-            "_CLASS_TO_TYPE": CLASS_TO_TYPE,
-            "_ws_to_coordinator_data": ws_to_coordinator_data,
-            "time": time,
-        }
-
-        exec(compile(func_source, "<test>", "exec"), ns)
-        real_method = ns["_handle_ws_values_changed"]
-
-        # Create coordinator-like object
-        obj = MagicMock()
-        obj._data_index = {}
-        obj._ws_update_timestamps = {}
-        obj.async_set_updated_data = MagicMock()
-        obj.async_request_refresh = MagicMock(return_value=MagicMock())
-        obj.hass = MagicMock()
-        obj.hass.bus = MagicMock()
-        obj.hass.async_create_task = MagicMock()
-        obj._maybe_import_energy_statistics = MagicMock()
-
-        # Bind the real method
-        obj._handle_ws_values_changed = types.MethodType(real_method, obj)
-
-        return obj
+        """Create a coordinator stand-in with the real WS handler bound."""
+        return make_ws_coordinator()
 
     def _setup_data(self, coordinator, entity_type, entities):
         """Set up coordinator data and index for testing."""
@@ -283,6 +237,158 @@ class TestCopyOnWriteWSUpdates:
 
         assert set(coordinator._ws_key_update_timestamps[("smart_meters", "m1")]) >= {"power_l1"}
         assert "energy" not in coordinator._ws_key_update_timestamps[("smart_meters", "m1")]
+
+    def test_ws_update_records_exactly_the_converted_meter_keys(self, coordinator_and_method):
+        """The poll merge trusts exactly the keys a meter WS event converted."""
+        from custom_components.evon.ws_mappings import ws_to_coordinator_data
+
+        coordinator = coordinator_and_method
+        meter = {"id": "m1", "name": "Meter", "power_l1": 1.0, "power_l2": 2.0, "power_l3": 3.0, "energy": 5.0}
+        self._setup_data(coordinator, "smart_meters", [meter])
+        properties = {"P1": 4.0, "Energy": 6.0}
+        expected = set(ws_to_coordinator_data("smart_meters", properties, dict(meter)))
+
+        coordinator._handle_ws_values_changed("m1", properties)
+
+        assert set(coordinator._ws_key_update_timestamps[("smart_meters", "m1")]) == expected
+
+    def test_conversion_failure_requests_refresh_without_touching_data(self, coordinator_and_method):
+        from unittest.mock import patch
+
+        coordinator = coordinator_and_method
+        light = {"id": "light_1", "name": "Light", "is_on": True}
+        data = self._setup_data(coordinator, "lights", [light])
+
+        with patch(
+            "custom_components.evon.coordinator.ws_to_coordinator_data",
+            side_effect=ValueError("conversion failed"),
+        ):
+            coordinator._handle_ws_values_changed("light_1", {"IsOn": False})
+
+        coordinator.hass.async_create_task.assert_called_once()
+        assert data["lights"][0] is light
+        assert ("lights", "light_1") not in coordinator._ws_update_timestamps
+        coordinator.async_update_listeners.assert_not_called()
+
+
+class _FakeLoop:
+    """Fake clock + loop.call_later that fires due timers in order."""
+
+    class _Handle:
+        def __init__(self, when, callback, args):
+            self.when, self.callback, self.args = when, callback, args
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+    def __init__(self):
+        self.now = 0.0
+        self.handles: list = []
+
+    def call_later(self, delay, callback, *args):
+        handle = self._Handle(self.now + delay, callback, args)
+        self.handles.append(handle)
+        return handle
+
+    def advance(self, to: float) -> None:
+        while True:
+            due = [h for h in self.handles if not h.cancelled and h.when <= to]
+            if not due:
+                break
+            handle = min(due, key=lambda h: h.when)
+            handle.cancelled = True
+            self.now = handle.when
+            handle.callback(*handle.args)
+        self.now = to
+
+
+class TestButtonWiring:
+    """WS IsOn events → ButtonPressDetector → timer → evon_button_press (TQ-COORD-6/7)."""
+
+    def _setup(self):
+        coordinator = make_ws_coordinator()
+        loop = _FakeLoop()
+        coordinator.hass.loop.call_later = loop.call_later
+        button = {"id": "btn1", "name": "Hall Button", "last_event_type": None, "last_event_id": 0}
+        coordinator.data = {"button_events": [button]}
+        coordinator._data_index = {("button_events", "btn1"): button}
+        return coordinator, loop, button
+
+    def _press(self, coordinator, loop, events):
+        from unittest.mock import patch
+
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            for when, is_on in events:
+                loop.advance(when)
+                coordinator._handle_ws_values_changed("btn1", {"IsOn": is_on})
+            loop.advance(loop.now + 10.0)
+
+    def test_short_press_fires_single_press_after_the_timer(self):
+        from unittest.mock import patch
+
+        coordinator, loop, original = self._setup()
+
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            coordinator._handle_ws_values_changed("btn1", {"IsOn": True})
+            loop.advance(0.15)
+            coordinator._handle_ws_values_changed("btn1", {"IsOn": False})
+            before_timer = coordinator._data_index[("button_events", "btn1")]
+            coordinator._ws_update_timestamps.clear()
+            loop.advance(5.0)
+
+        coordinator.hass.bus.async_fire.assert_called_once_with(
+            "evon_button_press", {"device_id": "btn1", "name": "Hall Button", "press_type": "single_press"}
+        )
+        current = coordinator._data_index[("button_events", "btn1")]
+        assert current["last_event_type"] == "single_press"
+        assert current["last_event_id"] == 1
+        # Copy-on-write: the event landed on a new dict that is in both the index
+        # and the data list; a reader's old reference is untouched.
+        assert coordinator.data["button_events"][0] is current
+        assert current is not before_timer
+        assert before_timer["last_event_id"] == 0
+        assert original["last_event_id"] == 0
+        # Recorded like a WS update, so a poll finishing later keeps the event.
+        assert ("button_events", "btn1") in coordinator._ws_update_timestamps
+        coordinator.async_update_listeners.assert_called()
+
+    def test_repeated_presses_increment_last_event_id_on_the_current_dict(self):
+        coordinator, loop, _ = self._setup()
+
+        self._press(coordinator, loop, [(0.0, True), (0.1, False)])
+        self._press(coordinator, loop, [(20.0, True), (20.1, False), (20.3, True), (20.4, False)])
+
+        current = coordinator._data_index[("button_events", "btn1")]
+        assert current["last_event_id"] == 2
+        assert current["last_event_type"] == "double_press"
+        assert [c.args[1]["press_type"] for c in coordinator.hass.bus.async_fire.call_args_list] == [
+            "single_press",
+            "double_press",
+        ]
+
+    def test_long_press_fires_on_release(self):
+        coordinator, loop, _ = self._setup()
+
+        self._press(coordinator, loop, [(0.0, True), (2.0, False)])
+
+        current = coordinator._data_index[("button_events", "btn1")]
+        assert current["last_event_type"] == "long_press"
+        assert current["last_event_id"] == 1
+        assert coordinator.data["button_events"][0] is current
+
+    def test_timeout_for_a_removed_button_does_nothing(self):
+        coordinator, loop, _ = self._setup()
+        from unittest.mock import patch
+
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            coordinator._handle_ws_values_changed("btn1", {"IsOn": True})
+            loop.advance(0.1)
+            coordinator._handle_ws_values_changed("btn1", {"IsOn": False})
+            coordinator._data_index = {}  # button gone after a poll
+            loop.advance(5.0)
+
+        coordinator.hass.bus.async_fire.assert_not_called()
 
 
 class TestPollWsMerge:

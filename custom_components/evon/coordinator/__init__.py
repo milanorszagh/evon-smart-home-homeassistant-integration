@@ -60,7 +60,7 @@ from ..const import (
     WEATHER_REDISCOVERY_INTERVAL,
     WS_POLL_INTERVAL,
 )
-from ..ws_mappings import get_entity_type, get_ws_mapped_keys
+from ..ws_mappings import CLASS_TO_TYPE, get_entity_type, get_ws_mapped_keys, ws_to_coordinator_data
 from .button_press import ButtonPressDetector
 from .processors import (
     process_air_quality,
@@ -88,6 +88,11 @@ _LOGGER = logging.getLogger(__name__)
 
 
 SEASON_MODE_INSTANCE_ID = "Base.ehThermostat"
+
+# Entity types a WebSocket event can belong to, in a fixed order (CLASS_TO_TYPE
+# order, duplicates removed) so the lookup in _handle_ws_values_changed is
+# deterministic and not rebuilt on every event.
+_WS_ENTITY_TYPES: tuple[str, ...] = tuple(dict.fromkeys(CLASS_TO_TYPE.values()))
 
 
 def select_instances_for_detail_fetch(instances: list[dict[str, Any]]) -> list[str]:
@@ -1063,19 +1068,19 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             instance_id: The instance ID that changed.
             properties: Dictionary of changed property names to values.
         """
-        # Capture data reference at start to detect concurrent replacement by HTTP poll
+        # INVARIANT: this handler is synchronous (no `await` anywhere), so the
+        # poll cannot replace self.data while it runs; the list replacement
+        # below always targets the lists the index points into.
         data_snapshot = self.data
         if not data_snapshot or not properties:
             return
-
-        from ..ws_mappings import CLASS_TO_TYPE, ws_to_coordinator_data
 
         # Use _data_index for O(1) entity lookup instead of linear search
         entity_type: str | None = None
         entity: dict[str, Any] | None = None
         index_key: tuple[str, str] | None = None
 
-        for etype in set(CLASS_TO_TYPE.values()):
+        for etype in _WS_ENTITY_TYPES:
             key = (etype, instance_id)
             found = self._data_index.get(key)
             if found is not None:
@@ -1106,31 +1111,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Schedule HTTP refresh to recover from the conversion failure
             self.hass.async_create_task(
                 self.async_request_refresh(),
-                name="evon_ws_button_refresh",
+                name="evon_ws_conversion_refresh",
             )
             return
 
         if not coord_data:
-            return
-
-        # Re-check data reference — if HTTP poll replaced self.data, re-find entity
-        current_data = self.data
-        if current_data is not data_snapshot:
-            _LOGGER.debug("Data replaced during WebSocket processing for %s, retargeting to new data", instance_id)
-            entity = self._data_index.get(index_key)
-            if entity is None:
-                _LOGGER.debug("Entity %s not found in new data, dropping WS update", instance_id)
-                return
-            data_snapshot = current_data
-
-        # Final consistency check: if data was replaced again, drop update
-        final_data = self.data
-        if final_data is not data_snapshot:
-            _LOGGER.debug("Data replaced again during WS processing for %s, dropping update", instance_id)
-            self.hass.async_create_task(
-                self.async_request_refresh(),
-                name="evon_ws_values_refresh",
-            )
             return
 
         # Copy-on-write: create a shallow copy of the entity before applying changes
@@ -1167,18 +1152,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if entity_type == ENTITY_TYPE_BUTTON_EVENTS and key == "is_on":
                 self._handle_button_press(instance_id, updated_entity, value)
 
-        # Atomically replace in the entities list AND _data_index
-        # INVARIANT: No `await` must be added between the data_snapshot fetch (line ~598)
-        # and this list mutation. The single-threaded event loop ensures no interleaving,
-        # but adding an `await` would open a TOCTOU race with HTTP poll replacing self.data.
-        entities_list = data_snapshot.get(entity_type)
-        if entities_list and isinstance(entities_list, list):
-            for idx, e in enumerate(entities_list):
-                if e is entity:
-                    entities_list[idx] = updated_entity
-                    break
-
-        self._data_index[index_key] = updated_entity
+        # Replace in the entities list AND _data_index (see INVARIANT above:
+        # adding an `await` before this point would open a race with the poll).
+        self._replace_entity(data_snapshot, index_key, entity, updated_entity)
         # Mark this entity as WS-updated so a concurrent poll's stale snapshot
         # doesn't overwrite our confirmed change when it completes.
         self._ws_update_timestamps[index_key] = time.monotonic()
@@ -1197,6 +1173,22 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # WS events for other devices would continuously push the 60-second poll
         # forward and it would never fire, leaving stale state indefinitely.
         self.async_update_listeners()
+
+    def _replace_entity(
+        self,
+        data: dict[str, Any],
+        index_key: tuple[str, str],
+        old: dict[str, Any],
+        new: dict[str, Any],
+    ) -> None:
+        """Swap a copy-on-write entity dict into its data list and the index."""
+        entities_list = data.get(index_key[0])
+        if isinstance(entities_list, list):
+            for idx, e in enumerate(entities_list):
+                if e is old:
+                    entities_list[idx] = new
+                    break
+        self._data_index[index_key] = new
 
     def _get_button_detector(self) -> ButtonPressDetector:
         """Get or create the ButtonPressDetector instance (lazy init)."""
@@ -1232,17 +1224,25 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         copy-on-write updates that may have occurred during the timeout window.
         """
         # Re-lookup current entity data (may have been replaced by CoW)
-        entity_data = self._data_index.get((ENTITY_TYPE_BUTTON_EVENTS, instance_id))
-        if entity_data is None:
+        index_key = (ENTITY_TYPE_BUTTON_EVENTS, instance_id)
+        current = self._data_index.get(index_key)
+        data = self.data
+        if current is None or not data:
             return
 
-        detector = self._get_button_detector()
-        detector.timeout(instance_id, entity_data)
+        # Copy-on-write like a WS update: _fire_button_event writes the event
+        # fields into this copy, which then replaces the live dict.
+        updated = dict(current)
+        self._get_button_detector().timeout(instance_id, updated)
+        if updated == current:
+            return  # nothing fired
+        self._replace_entity(data, index_key, current, updated)
+        # Like a WS update, so a poll completing later keeps the event fields.
+        self._ws_update_timestamps[index_key] = time.monotonic()
 
         # Notify coordinator listeners — needed here because the timeout fires
         # outside the WS handler (which has its own async_update_listeners call).
-        if self.data:
-            self.async_update_listeners()
+        self.async_update_listeners()
 
     def _fire_button_event(
         self,
@@ -1254,7 +1254,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Args:
             instance_id: The button instance ID.
-            entity_data: The entity data dict (will set last_event_type).
+            entity_data: A copy-on-write entity dict not yet visible to readers
+                (the WS handler's new copy, or the timeout's copy); the event
+                fields are written into it.
             press_type: The press type (single_press, double_press, long_press).
         """
         button_name = entity_data.get("name", "")
