@@ -12,6 +12,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import (
+    area_registry as ar,
     config_validation as cv,
     device_registry as dr,
     entity_registry as er,
@@ -374,6 +375,9 @@ async def _async_finish_setup(
     # Set up platforms
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
+    if entry.options.get(CONF_SYNC_AREAS, DEFAULT_SYNC_AREAS):
+        _async_assign_areas_to_existing_devices(hass, entry, coordinator)
+
     # Register services (only once per domain)
     if not hass.services.has_service(DOMAIN, SERVICE_REFRESH):
 
@@ -652,6 +656,39 @@ async def _async_finish_setup(
 
     # Stop polling and the WebSocket on HA shutdown (entries are not unloaded then)
     entry.async_on_unload(_async_register_hass_stop(hass, coordinator))
+
+
+@callback
+def _async_assign_areas_to_existing_devices(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: EvonDataUpdateCoordinator
+) -> None:
+    """Give devices without an area their Evon room (SETUP-9).
+
+    Entities pass the room as ``suggested_area``, which HA applies only when a
+    device is first created, so enabling "Sync areas" after setup would change
+    nothing. Devices that already have an area (the user's choice) are left alone,
+    and disabling the option clears nothing.
+    """
+    if not coordinator.data:
+        return
+    rooms: dict[str, str] = {}
+    for value in coordinator.data.values():
+        if isinstance(value, list):
+            for item in value:
+                if isinstance(item, dict) and item.get("id") and item.get("room_name"):
+                    rooms[item["id"]] = item["room_name"]
+    if not rooms:
+        return
+
+    device_registry = dr.async_get(hass)
+    area_registry = ar.async_get(hass)
+    for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id):
+        if device.area_id is not None:
+            continue
+        room = next((rooms[value] for domain, value in device.identifiers if domain == DOMAIN and value in rooms), None)
+        if room:
+            area = area_registry.async_get_area_by_name(room) or area_registry.async_create(room)
+            device_registry.async_update_device(device.id, area_id=area.id)
 
 
 async def _async_rollback_setup(
