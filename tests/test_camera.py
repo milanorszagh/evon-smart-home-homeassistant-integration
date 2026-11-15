@@ -392,6 +392,105 @@ class TestEvonCameraRecordingsRefresh:
         assert [r["filename"] for r in written[-1]["recent_recordings"]] == ["camera_20200101_000000.mp4"]
 
 
+def _live_camera(cam_data=None):
+    """Camera with a mocked hass whose state writes are recorded."""
+    cam_data = dict(SAMPLE_CAM) if cam_data is None else cam_data
+    coord = _make_coordinator(cam_data=[cam_data])
+    cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
+    cam.hass = MagicMock()
+    cam.async_write_ha_state = MagicMock()
+    # Recordings list is fresh: no background refresh task in these tests.
+    cam.recorder._recordings_cache = []
+    cam.recorder._recordings_cache_time = __import__("time").monotonic()
+    return cam, coord, cam_data
+
+
+@requires_ha_test_framework
+class TestEvonCameraFrameTracking:
+    """image_path changes drive image_last_updated and wake a waiting image request."""
+
+    def test_new_image_path_sets_image_last_updated(self):
+        cam, _, cam_data = _live_camera()
+
+        cam._handle_coordinator_update()
+        first = cam.extra_state_attributes["image_last_updated"]
+
+        cam._handle_coordinator_update()  # same path: same frame
+        assert cam.extra_state_attributes["image_last_updated"] == first
+
+        cam_data["image_path"] = "/images/next.jpg"
+        with patch(
+            "custom_components.evon.camera.dt_util.utcnow",
+            return_value=datetime(2030, 1, 1, tzinfo=UTC),
+        ):
+            cam._handle_coordinator_update()
+        assert cam.extra_state_attributes["image_last_updated"] == "2030-01-01T00:00:00+00:00"
+
+    @pytest.mark.asyncio
+    async def test_ws_image_request_wakes_on_the_new_path(self):
+        """The image is fetched from the NEW path as soon as the WS event arrives."""
+        import asyncio
+
+        cam, coord, cam_data = _live_camera()
+        cam._tracked_image_path = cam_data["image_path"]
+
+        async def _set_value(instance_id, prop, value):
+            assert (instance_id, prop, value) == ("Intercom1.Cam", "ImageRequest", True)
+
+            def _ws_event():
+                cam_data["image_path"] = "/images/fresh.jpg"
+                cam._handle_coordinator_update()
+
+            asyncio.get_running_loop().call_soon(_ws_event)
+
+        coord.ws_client = MagicMock(is_connected=True)
+        coord.ws_client.set_value = AsyncMock(side_effect=_set_value)
+
+        with patch("custom_components.evon.camera.CAMERA_IMAGE_UPDATE_TIMEOUT", 30):
+            image = await asyncio.wait_for(cam.async_camera_image(), timeout=2)
+
+        assert image == b"\xff\xd8\xff\xe0JFIF"
+        coord.api.fetch_image.assert_awaited_once_with("/images/fresh.jpg")
+
+    @pytest.mark.asyncio
+    async def test_ws_timeout_falls_back_to_the_current_path(self):
+        cam, coord, _ = _live_camera()
+        coord.ws_client = MagicMock(is_connected=True)
+        coord.ws_client.set_value = AsyncMock()
+
+        with patch("custom_components.evon.camera.CAMERA_IMAGE_UPDATE_TIMEOUT", 0.01):
+            image = await cam.async_camera_image()
+
+        assert image is not None
+        coord.api.fetch_image.assert_awaited_once_with("/images/current.jpg")
+
+
+@requires_ha_test_framework
+class TestEvonCameraRemoval:
+    @pytest.mark.asyncio
+    async def test_removal_stops_an_active_recording(self):
+        cam, _, _ = _live_camera()
+        cam.hass.data = {"evon": {"test_entry": {"cameras": {"Intercom1.Cam": cam}}}}
+        cam._recorder = MagicMock(is_recording=True)
+        cam._recorder.async_stop = AsyncMock(return_value=None)
+
+        await cam.async_will_remove_from_hass()
+
+        cam._recorder.async_stop.assert_awaited_once()
+        assert cam.hass.data["evon"]["test_entry"]["cameras"] == {}
+
+    @pytest.mark.asyncio
+    async def test_removal_without_recording_does_not_stop(self):
+        cam, _, _ = _live_camera()
+        cam.hass.data = {"evon": {"test_entry": {"cameras": {"Intercom1.Cam": cam}}}}
+        cam._recorder = MagicMock(is_recording=False)
+        cam._recorder.async_stop = AsyncMock()
+
+        await cam.async_will_remove_from_hass()
+
+        cam._recorder.async_stop.assert_not_awaited()
+
+
 # =============================================================================
 # Integration tests (require pytest-homeassistant)
 # =============================================================================
