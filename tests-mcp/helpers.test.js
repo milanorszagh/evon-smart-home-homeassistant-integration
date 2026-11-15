@@ -37,6 +37,28 @@ test("deviceKindOf maps controllable classes and nothing else", async () => {
   }
 });
 
+test("deviceKindOf covers every controllable class", async () => {
+  const { deviceKindOf } = await import(HELPERS_URL);
+  assert.equal(deviceKindOf("SmartCOM.Light.DynamicRGBWLight"), "light");
+  assert.equal(deviceKindOf("SmartCOM.Light.LightGroup"), "light");
+  assert.equal(deviceKindOf("SmartCOM.Blind.Blind"), "blind");
+  assert.equal(deviceKindOf("SmartCOM.Clima.ClimateControl"), "climate");
+  assert.equal(deviceKindOf("ClimateControlUniversal"), "climate");
+});
+
+test("climate class match is a substring match like the HA integration (MCP-10)", async () => {
+  // AGENTS.md Architecture Decision #11: `ClimateControlUniversal in class_name`
+  const { deviceKindOf, filterClimateDevices } = await import(HELPERS_URL);
+  assert.equal(deviceKindOf("Heating.ClimateControlUniversal.V2"), "climate");
+  const instances = [
+    { ID: "C1", ClassName: "Heating.ClimateControlUniversal.V2", Name: "Living", Group: "" },
+    { ID: "C2", ClassName: "SmartCOM.Clima.ClimateControl", Name: "Bath", Group: "" },
+    { ID: "C3", ClassName: "Heating.ClimateControlUniversal", Name: "", Group: "" },
+    { ID: "V1", ClassName: "SmartCOM.Clima.Valve", Name: "Valve", Group: "" },
+  ];
+  assert.deepEqual(filterClimateDevices(instances).map((i) => i.ID), ["C1", "C2"]);
+});
+
 test("requireDevice refuses intercom sub-instances, wrong kinds, templates and unknown IDs", async () => {
   const instances = [
     { ID: "SC1_M01.Light3", ClassName: "SmartCOM.Light.LightDim", Name: "Kitchen", Group: "" },

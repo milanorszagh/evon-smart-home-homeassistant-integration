@@ -35,6 +35,15 @@ export function sanitizeId(id: string): string {
   return id;
 }
 
+/**
+ * Climate classes: SmartCOM.Clima.ClimateControl exactly, or any class containing
+ * "ClimateControlUniversal" (substring on purpose, as in the HA integration —
+ * AGENTS.md Architecture Decision #11 — to cover subclass variants).
+ */
+export function isClimateClass(className: string): boolean {
+  return className === DEVICE_CLASSES.CLIMATE || className.includes(DEVICE_CLASSES.CLIMATE_UNIVERSAL);
+}
+
 /** Device families the control tools may act on. */
 export type DeviceKind = "light" | "blind" | "climate" | "radiator";
 
@@ -54,7 +63,7 @@ export function deviceKindOf(className: string): DeviceKind | null {
     case DEVICE_CLASSES.BATHROOM_RADIATOR:
       return "radiator";
     default:
-      return className.endsWith(`.${DEVICE_CLASSES.CLIMATE_UNIVERSAL}`) ? "climate" : null;
+      return isClimateClass(className) ? "climate" : null;
   }
 }
 
@@ -121,9 +130,7 @@ export function filterLightDevices(instances: EvonInstance[]): EvonInstance[] {
 export function filterClimateDevices(instances: EvonInstance[]): EvonInstance[] {
   return instances.filter(
     (i) =>
-      (i.ClassName === DEVICE_CLASSES.CLIMATE ||
-        i.ClassName === DEVICE_CLASSES.CLIMATE_UNIVERSAL ||
-        i.ClassName.endsWith(`.${DEVICE_CLASSES.CLIMATE_UNIVERSAL}`)) &&
+      isClimateClass(i.ClassName) &&
       i.Name &&
       i.Name.length > 0
   );
