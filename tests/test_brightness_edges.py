@@ -69,7 +69,8 @@ async def test_turn_on_restores_last_brightness_as_displayed(evon, ha):
     light._handle_coordinator_update()  # remembers the last reported brightness
     assert light.brightness == ha
 
-    light.coordinator.get_entity_data.return_value = {"is_on": False, "brightness": evon}
+    # Evon fades to 0 % on turn-off, so the restore must come from the remembered value.
+    light.coordinator.get_entity_data.return_value = {"is_on": False, "brightness": 0}
     light._handle_coordinator_update()
     with patch("custom_components.evon.base_entity.async_call_later"):
         await light.async_turn_on()

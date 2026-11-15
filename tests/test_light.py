@@ -250,38 +250,29 @@ async def test_light_optimistic_brightness(hass, mock_config_entry_v2, mock_evon
 
 @pytest.mark.asyncio
 async def test_light_api_error_resets_state(hass, mock_config_entry_v2, mock_evon_api_class):
-    """When turn_on_light raises EvonApiError, optimistic state should be cleared."""
+    """A failing turn_off on a light the device reports as on must show "on" again.
+
+    The optimistic value (off) differs from the device value (on), so this fails
+    if the error branch does not roll back (TQ-CTRL-2)."""
     from custom_components.evon.api import EvonApiError
 
     mock_config_entry_v2.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
     await hass.async_block_till_done()
 
-    # Make turn_on_light raise an error
-    mock_evon_api_class.turn_on_light = AsyncMock(side_effect=EvonApiError("API error"))
-
-    # Turn off first so we can test turn_on error
-    await hass.services.async_call(
-        "light",
-        "turn_off",
-        {"entity_id": "light.living_room_light"},
-        blocking=True,
-    )
-
-    # Reset the turn_off mock so it doesn't interfere
-    mock_evon_api_class.turn_off_light.reset_mock()
+    mock_evon_api_class.turn_off_light = AsyncMock(side_effect=EvonApiError("API error"))
 
     with pytest.raises(EvonApiError):
         await hass.services.async_call(
             "light",
-            "turn_on",
+            "turn_off",
             {"entity_id": "light.living_room_light"},
             blocking=True,
         )
 
-    # After error, optimistic state should be cleared, reverting to coordinator data
     state = hass.states.get("light.living_room_light")
     assert state.state == "on"  # Coordinator data has IsOn=True
+    assert state.attributes.get("brightness") == 191
 
 
 @pytest.mark.asyncio
@@ -313,7 +304,11 @@ async def test_light_api_error_on_brightness(hass, mock_config_entry_v2, mock_ev
 
 @pytest.mark.asyncio
 async def test_light_turn_off_optimistic(hass, mock_config_entry_v2, mock_evon_api_class):
-    """After turn_off, state should show 'off' and if turned on again, should show 'on' with last brightness."""
+    """After turn_off the state shows 'off', and 'on' again after turn_on.
+
+    The last-brightness restore is covered by
+    test_brightness_edges.py::test_turn_on_restores_last_brightness_as_displayed.
+    """
     mock_config_entry_v2.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
     await hass.async_block_till_done()
@@ -866,3 +861,63 @@ class TestLightErrorRollback:
         assert light.is_on is False
         assert light._optimistic_is_on is None
         assert light._optimistic_state_set_at is None
+
+
+class TestLightOptimisticBrightness:
+    """Optimistic brightness comparison-clear (light.py _handle_coordinator_update)."""
+
+    @pytest.mark.asyncio
+    async def test_report_within_tolerance_clears(self):
+        light = _make_light({"is_on": True, "brightness": 20})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await light.async_turn_on(brightness=128)
+
+        light.coordinator.get_entity_data.return_value = {"is_on": True, "brightness": 50}
+        light._handle_coordinator_update()
+
+        assert light._optimistic_brightness is None
+        assert light._optimistic_state_set_at is None
+        assert light.brightness == 128
+
+    @pytest.mark.asyncio
+    async def test_intermediate_fade_value_keeps_optimistic_and_suppresses_write(self):
+        light = _make_light({"is_on": True, "brightness": 20})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await light.async_turn_on(brightness=128)
+        light.async_write_ha_state.reset_mock()
+
+        light.coordinator.get_entity_data.return_value = {"is_on": True, "brightness": 35}
+        light._handle_coordinator_update()
+
+        assert light.brightness == 128
+        assert light._optimistic_state_set_at is not None
+        light.async_write_ha_state.assert_not_called()
+
+
+class TestNonDimmableAlreadyOn:
+    """AGENTS.md TRAP #5: a non-dimmable light that is already on gets no command."""
+
+    @pytest.mark.asyncio
+    async def test_turn_on_with_brightness_skips_api_and_recheck(self):
+        light = _make_light({"is_on": True, "brightness": 100}, options={"non_dimmable_lights": ["light_1"]})
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await light.async_turn_on(brightness=40)
+
+        light._api.turn_on_light.assert_not_called()
+        light._api.set_light_brightness.assert_not_called()
+        mock_schedule.assert_not_called()
+        assert light.is_on is True
+        assert light.brightness is None  # on/off only
+        # The next update confirms the optimistic on.
+        light._handle_coordinator_update()
+        assert light._optimistic_is_on is None
+        assert light._optimistic_state_set_at is None
+
+    @pytest.mark.asyncio
+    async def test_turn_on_when_off_sends_switch_on(self):
+        light = _make_light({"is_on": False, "brightness": 0}, options={"non_dimmable_lights": ["light_1"]})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await light.async_turn_on(brightness=40)
+
+        light._api.turn_on_light.assert_awaited_once_with("light_1")
+        light._api.set_light_brightness.assert_not_called()
