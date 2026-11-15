@@ -2140,6 +2140,42 @@ class TestStaleDataUnavailable:
         await coordinator.async_refresh()
         assert coordinator.last_update_success is True
 
+    async def test_entity_of_missing_instance_is_unavailable(
+        self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
+    ) -> None:
+        """MEDIA-10 / CTRL-10: an instance missing from the coordinator data makes its
+        entities unavailable (a door contact must not report "closed"); hub-level
+        entities such as the selects stay available."""
+        from homeassistant.helpers import entity_registry as er
+
+        from custom_components.evon.const import ENTITY_TYPE_SECURITY_DOORS
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        registry = er.async_get(hass)
+        entries = er.async_entries_for_config_entry(registry, mock_config_entry.entry_id)
+        # Image entities have their own availability (per snapshot), not EvonEntity's.
+        door_entities = [
+            e.entity_id
+            for e in entries
+            if "security_door_1" in e.unique_id and e.domain != "image" and hass.states.get(e.entity_id)
+        ]
+        select_entities = [e.entity_id for e in entries if e.domain == "select"]
+        assert door_entities
+        assert select_entities
+        for entity_id in door_entities:
+            assert hass.states.get(entity_id).state != "unavailable"
+
+        coordinator.data[ENTITY_TYPE_SECURITY_DOORS] = []
+        coordinator._data_index.pop((ENTITY_TYPE_SECURITY_DOORS, "security_door_1"))
+        coordinator.async_update_listeners()
+        await hass.async_block_till_done()
+
+        for entity_id in door_entities:
+            assert hass.states.get(entity_id).state == "unavailable", entity_id
+        for entity_id in select_entities:
+            assert hass.states.get(entity_id).state != "unavailable", entity_id
+        assert hass.states.get("light.living_room_light").state != "unavailable"
+
     async def test_first_poll_failure_without_cache_still_fails(
         self, hass: HomeAssistant, mock_evon_api_class, mock_config_entry: MockConfigEntry
     ) -> None:

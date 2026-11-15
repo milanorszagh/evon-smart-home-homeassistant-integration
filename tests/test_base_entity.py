@@ -63,6 +63,42 @@ class TestBaseEntityLogic:
 
         assert entity.available is False
 
+    def test_unavailable_when_instance_missing_from_data(self):
+        """MEDIA-10 / CTRL-10: an entity whose instance the coordinator does not
+        report is unavailable instead of showing defaults (door closed, light off)."""
+        from custom_components.evon.base_entity import EvonEntity
+
+        coordinator = MagicMock()
+        coordinator.last_update_success = True
+        coordinator.data = {"lights": []}
+        coordinator.get_entity_data.return_value = None
+
+        entry = MagicMock()
+        entry.entry_id = "test_entry"
+
+        entity = EvonEntity(coordinator, "light_1", "Test Light", "", entry)
+        entity._entity_type = "lights"
+
+        assert entity.available is False
+        coordinator.get_entity_data.return_value = {"id": "light_1"}
+        assert entity.available is True
+
+    def test_entity_without_entity_type_does_not_need_instance_data(self):
+        """Hub-level entities (selects) read no per-instance data."""
+        from custom_components.evon.base_entity import EvonEntity
+
+        coordinator = MagicMock()
+        coordinator.last_update_success = True
+        coordinator.data = {"lights": []}
+        coordinator.get_entity_data.return_value = None
+
+        entry = MagicMock()
+        entry.entry_id = "test_entry"
+
+        entity = EvonEntity(coordinator, "home_state_x", "Home State", "", entry)
+
+        assert entity.available is True
+
     def test_extra_state_attributes_basic(self):
         """Test basic extra state attributes."""
         from custom_components.evon.base_entity import EvonEntity

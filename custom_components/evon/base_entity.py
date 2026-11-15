@@ -115,8 +115,17 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     @property
     def available(self) -> bool:
-        """Return True if entity is available."""
-        return self.coordinator.last_update_success and self.coordinator.data is not None
+        """Return True if the coordinator is healthy and reports this entity's instance.
+
+        An entity bound to an instance (``_entity_type`` set) is unavailable while
+        the coordinator has no data for it, instead of reporting defaults (door
+        "closed", light off, climate OFF). Instances whose detail GET failed
+        transiently are carried over by the poll, so this does not flap. Entities
+        without ``_entity_type`` (selects, hub-level) read no per-instance data.
+        """
+        if not self.coordinator.last_update_success or self.coordinator.data is None:
+            return False
+        return self._entity_type is None or self._get_data() is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

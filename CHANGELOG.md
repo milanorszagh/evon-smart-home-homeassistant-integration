@@ -88,6 +88,8 @@ Check these before updating:
   without a successful update (and no live WebSocket connection) all Evon entities show
   "unavailable" instead of their last values, which looked live indefinitely. They come back
   with the first successful update. Shorter outages keep the last values as before.
+- **A device the Evon system no longer reports shows "unavailable"** instead of made-up
+  values — a door contact showed "closed", a thermostat "off" and a light "off".
 - **Camera snapshot after the session expired.** The snapshot request followed the
   controller's redirect to its login page and showed that page's bytes as the image; it
   now logs in again and retries.

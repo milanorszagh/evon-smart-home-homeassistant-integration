@@ -949,7 +949,7 @@ ruff check custom_components/evon/ tests/ && ruff format --check custom_componen
 - Use `EntityData` descriptors for simple read-only properties (see below)
 - Use `EntityDescription` for configuration
 - Set appropriate `entity_category`
-- Implement `available` property
+- Rely on `EvonEntity.available`: it is False while the coordinator failed **or** (for an entity with `_entity_type`) the coordinator reports no data for this instance; override it only for entities with their own availability rule (e.g. the image snapshots)
 - Use `HomeAssistantError` for service call errors
 - Include `evon_id` in extra state attributes
 - Implement optimistic updates for responsive UI
@@ -972,7 +972,7 @@ class EvonValveSensor(EvonEntity, BinarySensorEntity):
     current_humidity = EntityData("humidity", transform=lambda v: int(v))
 ```
 
-When `_get_data()` returns `None` (entity not found), the descriptor returns `None`. When data exists but the key is missing, it returns `default`. For properties with complex logic (optimistic state, computed values), use regular `@property` methods with `self._get_data()`.
+When `_get_data()` returns `None` (entity not found), the descriptor returns `None` (unknown) — and the entity is unavailable anyway, so HA does not read the state. When data exists but the key is missing, it returns `default`. For properties with complex logic (optimistic state, computed values), use regular `@property` methods with `self._get_data()`.
 
 ### Optimistic Updates Pattern
 
