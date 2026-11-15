@@ -34,6 +34,7 @@ from .const import (
     WS_RECONNECT_MAX_DELAY,
     WS_RESUBSCRIBE_MAX_ATTEMPTS,
     WS_RESUBSCRIBE_RETRY_DELAY,
+    WS_STABLE_CONNECTION_SECONDS,
     WS_SUBSCRIBE_REQUEST_TIMEOUT,
 )
 
@@ -118,6 +119,9 @@ class EvonWsClient:
         self._connected = False
         self._running = False
         self._reconnect_delay = DEFAULT_WS_RECONNECT_DELAY
+        # Backoff in force before the last successful handshake, restored when that
+        # connection drops again before WS_STABLE_CONNECTION_SECONDS (NET-3).
+        self._backoff_before_connect: float = DEFAULT_WS_RECONNECT_DELAY
         self._message_task: asyncio.Task | None = None
         self._resubscribe_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
@@ -456,6 +460,7 @@ class EvonWsClient:
                         if self._has_connected_once:
                             self._reconnect_count += 1
                         self._has_connected_once = True
+                        self._backoff_before_connect = self._reconnect_delay
                         self._reconnect_delay = DEFAULT_WS_RECONNECT_DELAY
                         # Start periodic stale request cleanup
                         if not self._cleanup_task or self._cleanup_task.done():
@@ -483,6 +488,26 @@ class EvonWsClient:
                 # Handle messages
                 _LOGGER.debug("WS entering _handle_messages, is_connected=%s", self.is_connected)
                 await self._handle_messages()
+
+                if not self.is_connected and self._running:
+                    # The server closed the session (CLOSE/ERROR frame) after a good
+                    # handshake. Without a pause the loop would log in and reconnect
+                    # at network speed against a relay/controller that keeps dropping
+                    # sessions. A connection that lasted resets the backoff; a quick
+                    # drop continues the backoff from before the handshake.
+                    uptime = time.monotonic() - self._connected_at
+                    if uptime >= WS_STABLE_CONNECTION_SECONDS:
+                        base = DEFAULT_WS_RECONNECT_DELAY
+                    else:
+                        base = max(self._backoff_before_connect, self._reconnect_delay)
+                    delay = _calculate_reconnect_delay(base, WS_RECONNECT_MAX_DELAY)
+                    _LOGGER.warning(
+                        "WebSocket closed by the server after %.0f s; reconnecting in %.1f seconds",
+                        uptime,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    self._reconnect_delay = min(base * 2, WS_RECONNECT_MAX_DELAY)
 
             except asyncio.CancelledError:
                 break

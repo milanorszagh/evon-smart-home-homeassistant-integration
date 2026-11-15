@@ -362,3 +362,75 @@ class TestRunLoopReconnection:
         await self._cleanup_client(client)
 
         assert not resubscribe_called
+
+
+class TestReconnectAfterServerClose:
+    """NET-3: a session that is accepted (handshake OK) and then closed by the server
+    must not be re-opened at network speed."""
+
+    @staticmethod
+    def _drive(client, connects_before_stop, *, uptime=0.0):
+        """Fake connect(): real _wait_for_connected / _handle_messages on a socket that
+        sends Connected and then CLOSE. ``uptime`` ages the connection before the CLOSE."""
+        state = {"connects": 0}
+
+        async def fake_connect():
+            state["connects"] += 1
+            ws = MagicMock()
+            ws.closed = False
+            ws.close = AsyncMock()
+
+            async def receive():
+                if not client._connected:
+                    return MagicMock(type=aiohttp.WSMsgType.TEXT, data='["Connected"]')
+                client._connected_at -= uptime
+                return MagicMock(type=aiohttp.WSMsgType.CLOSE, data=1000)
+
+            ws.receive = receive
+            client._ws = ws
+            if state["connects"] >= connects_before_stop:
+                client._running = False
+            return True
+
+        client.connect = fake_connect
+        return state
+
+    @staticmethod
+    async def _run(client):
+        sleeps = []
+
+        async def rec_sleep(delay, *_a, **_k):
+            sleeps.append(delay)
+
+        with (
+            patch("custom_components.evon.ws_client.asyncio.sleep", rec_sleep),
+            patch("custom_components.evon.ws_client.random.random", return_value=0.5),  # no jitter
+        ):
+            client._running = True
+            await asyncio.wait_for(client._run_loop(), 2)
+        if client._cleanup_task:
+            client._cleanup_task.cancel()
+        return sleeps
+
+    @pytest.mark.asyncio
+    async def test_backs_off_and_doubles_after_close_following_handshake(self):
+        client = EvonWsClient(host="http://h", username="u", password="p")
+        state = self._drive(client, 5)
+
+        sleeps = await self._run(client)
+
+        assert state["connects"] == 5
+        # one sleep between each pair of connects, doubling from the default
+        assert sleeps == [5, 10, 20, 40]
+
+    @pytest.mark.asyncio
+    async def test_drop_after_stable_connection_waits_only_the_default(self):
+        from custom_components.evon.const import DEFAULT_WS_RECONNECT_DELAY, WS_STABLE_CONNECTION_SECONDS
+
+        client = EvonWsClient(host="http://h", username="u", password="p")
+        client._reconnect_delay = 160  # left over from an earlier outage
+        self._drive(client, 2, uptime=WS_STABLE_CONNECTION_SECONDS + 1)
+
+        sleeps = await self._run(client)
+
+        assert sleeps == [DEFAULT_WS_RECONNECT_DELAY]
