@@ -808,3 +808,21 @@ class TestClimateTemperatureConfirmation:
 
         assert climate._optimistic_target_temp == 23.0
         assert climate._optimistic_state_set_at is not None
+
+
+@pytest.mark.asyncio
+async def test_set_temperature_with_hvac_mode_sets_the_mode_first():
+    """climate.set_temperature passes hvac_mode through; it must not be ignored (CTRL-9)."""
+    from homeassistant.components.climate import HVACMode
+
+    climate = _make_climate()
+    calls = []
+    climate._api.set_climate_freeze_protection_mode.side_effect = lambda *_: calls.append("mode")
+    climate._api.set_climate_temperature.side_effect = lambda *_: calls.append("temperature")
+
+    with patch("custom_components.evon.base_entity.async_call_later"):
+        await climate.async_set_temperature(temperature=21.0, hvac_mode=HVACMode.OFF)
+
+    assert calls == ["mode", "temperature"]
+    assert climate.hvac_mode == HVACMode.OFF
+    assert climate.target_temperature == 21.0

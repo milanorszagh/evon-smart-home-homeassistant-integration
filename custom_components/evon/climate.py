@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
@@ -288,7 +289,11 @@ class EvonClimate(EvonEntity, ClimateEntity):
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperature."""
+        """Set new target temperature (and the HVAC mode first, if one is passed)."""
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            # climate.set_temperature forwards an optional hvac_mode; HA applies the
+            # mode before the temperature.
+            await self.async_set_hvac_mode(hvac_mode)
         # Capture WS-liveness BEFORE the command await: a confirmation can
         # land mid-flight, and the snapshot comparison in
         # _schedule_post_command_recheck must not mistake it for silence.
