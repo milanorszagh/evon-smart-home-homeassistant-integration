@@ -1182,8 +1182,10 @@ class TestCameraWillRemoveFromHass:
         with open("custom_components/evon/camera.py") as f:
             source = f.read()
 
-        # Verify the method body contains the expected logic
-        assert "self._recorder.is_recording" in source
+        # Verify the method body contains the expected logic: the recorder is
+        # stopped in any non-IDLE state, including STARTING (REVIEW-D3; behaviour
+        # in test_camera.py::TestEvonCameraRemoval).
+        assert "self._recorder.state != RecordingState.IDLE" in source
         assert "await self._recorder.async_stop()" in source
         assert "await super().async_will_remove_from_hass()" in source
 
