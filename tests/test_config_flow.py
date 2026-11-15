@@ -1058,3 +1058,81 @@ async def test_login_rate_limit_is_not_reported_as_invalid_auth(hass, mock_confi
         errors = result["errors"]
 
     assert errors == {"base": "rate_limited"}
+
+
+def _error_cases():
+    from custom_components.evon.api import EvonApiError, EvonAuthError
+
+    return [
+        (AsyncMock(test_connection=AsyncMock(return_value=False)), "cannot_connect"),
+        (_failing_api(EvonAuthError("Login failed")), "invalid_auth"),
+        (_failing_api(EvonApiError("Timeout")), "cannot_connect"),
+        (_failing_api(RuntimeError("boom")), "unknown"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", range(4), ids=["test_false", "auth", "api", "unexpected"])
+async def test_remote_flow_errors(hass, case):
+    """Remote user step maps each failure to its error key (audit gap 8)."""
+    api_mock, expected = _error_cases()[case]
+
+    errors = await _user_flow_errors(hass, "remote", REMOTE_INPUT, api_mock)
+
+    assert errors == {"base": expected}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", range(4), ids=["test_false", "auth", "api", "unexpected"])
+async def test_reconfigure_remote_errors(hass, mock_config_entry_v2, mock_evon_api_class, case):
+    api_mock, expected = _error_cases()[case]
+    mock_config_entry_v2.add_to_hass(hass)
+
+    result = await _run_flow_on_entry(
+        hass, mock_config_entry_v2, "reconfigure", [{"connection_type": "remote"}, REMOTE_INPUT], api_mock=api_mock
+    )
+
+    assert result["type"] == "form"
+    assert result["step_id"] == "reconfigure_remote"
+    assert result["errors"] == {"base": expected}
+    assert mock_config_entry_v2.data["connection_type"] == "local"  # nothing written
+
+
+@pytest.mark.asyncio
+async def test_reconfigure_remote_invalid_engine_id(hass, mock_config_entry_v2, mock_evon_api_class):
+    mock_config_entry_v2.add_to_hass(hass)
+
+    result = await _run_flow_on_entry(
+        hass,
+        mock_config_entry_v2,
+        "reconfigure",
+        [{"connection_type": "remote"}, {**REMOTE_INPUT, "engine_id": "12/45"}],
+    )
+
+    assert result["type"] == "form"
+    assert result["errors"] == {"base": "invalid_engine_id"}
+
+
+@pytest.mark.asyncio
+async def test_reconfigure_local_to_remote(hass, mock_config_entry_v2, mock_evon_api_class, count_setups):
+    """Switching a loaded local entry to remote writes the remote data, drops the host and reloads once."""
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _run_flow_on_entry(
+        hass,
+        mock_config_entry_v2,
+        "reconfigure",
+        [{"connection_type": "remote"}, {"engine_id": " 654321 ", "username": " remoteuser ", "password": "pw"}],
+    )
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "reconfigure_successful"
+    assert dict(mock_config_entry_v2.data) == {
+        "connection_type": "remote",
+        "engine_id": "654321",
+        "username": "remoteuser",
+        "password": "pw",
+    }
+    assert len(count_setups) == 2
