@@ -728,3 +728,79 @@ class TestSecondConfigEntry:
         await hass.config_entries.async_unload(second.entry_id)
         await hass.async_block_till_done()
         assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+
+
+@requires_ha_test_framework
+class TestAdminOnlyServices:
+    """evon.refresh and evon.reconnect_websocket force a full poll / WS re-login (SETUP-15).
+
+    Calling them in a loop keeps the controller saturated, so only admins may call them.
+    The device services stay available to every user (they match the device control
+    those users already have).
+    """
+
+    @pytest.fixture
+    async def loaded_entry(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return mock_config_entry_v2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("service", [SERVICE_REFRESH, SERVICE_RECONNECT_WEBSOCKET])
+    async def test_non_admin_is_refused(self, hass, loaded_entry, hass_read_only_user, service):
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.core import Context
+        from homeassistant.exceptions import Unauthorized
+
+        coordinator = hass.data["evon"][loaded_entry.entry_id]["coordinator"]
+        with (
+            patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as mock_refresh,
+            pytest.raises(Unauthorized),
+        ):
+            await hass.services.async_call(
+                "evon", service, {}, blocking=True, context=Context(user_id=hass_read_only_user.id)
+            )
+        mock_refresh.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_admin_may_refresh(self, hass, loaded_entry, hass_admin_user):
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.core import Context
+
+        coordinator = hass.data["evon"][loaded_entry.entry_id]["coordinator"]
+        with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as mock_refresh:
+            await hass.services.async_call(
+                "evon", SERVICE_REFRESH, {}, blocking=True, context=Context(user_id=hass_admin_user.id)
+            )
+        mock_refresh.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_admin_may_reconnect_websocket(self, hass, loaded_entry, hass_admin_user):
+        from homeassistant.core import Context
+
+        # http_only entry: the handler runs and skips the reconnect without error.
+        await hass.services.async_call(
+            "evon", SERVICE_RECONNECT_WEBSOCKET, {}, blocking=True, context=Context(user_id=hass_admin_user.id)
+        )
+
+    @pytest.mark.asyncio
+    async def test_device_services_stay_open_to_non_admins(
+        self, hass, loaded_entry, mock_evon_api_class, hass_read_only_user
+    ):
+        from homeassistant.core import Context
+
+        await hass.services.async_call(
+            "evon", "all_climate_eco", {}, blocking=True, context=Context(user_id=hass_read_only_user.id)
+        )
+        mock_evon_api_class.all_climate_eco.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_admin_services_removed_on_unload(self, hass, loaded_entry):
+        await hass.config_entries.async_unload(loaded_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert not hass.services.has_service("evon", SERVICE_REFRESH)
+        assert not hass.services.has_service("evon", SERVICE_RECONNECT_WEBSOCKET)

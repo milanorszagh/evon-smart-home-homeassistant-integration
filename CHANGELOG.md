@@ -76,6 +76,10 @@ Check these before updating:
 
 ### Changed
 
+- **`evon.refresh` and `evon.reconnect_websocket` are for administrators only.** Each call
+  makes the Evon system do a full refresh or a new login; a non-admin user calling them
+  repeatedly could keep it busy. Automations and scripts can still use both actions; a
+  non-admin user calling them directly gets an "unauthorized" error.
 - **No full poll after Evon actions while the WebSocket is connected.** The bulk light,
   blind and climate actions and `evon.set_home_state` rely on the real-time updates instead
   of forcing a poll that kept the controller busy for several seconds (`evon.set_season_mode`

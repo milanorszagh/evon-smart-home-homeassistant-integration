@@ -23,6 +23,7 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
 from .api import EvonApi, EvonAuthError, EvonRateLimitError, validate_instance_id
@@ -635,8 +636,10 @@ async def _async_finish_setup(
             camera_entity = _get_camera_entity_or_raise(hass, entity_id)
             await camera_entity.async_stop_recording()
 
-        hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
-        hass.services.async_register(DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)
+        # Admin only (SETUP-15): each call forces a full poll or a WebSocket re-login;
+        # in a loop that keeps the controller saturated (AGENTS.md Note #7).
+        async_register_admin_service(hass, DOMAIN, SERVICE_REFRESH, handle_refresh)
+        async_register_admin_service(hass, DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)
         hass.services.async_register(
             DOMAIN, SERVICE_SET_HOME_STATE, handle_set_home_state, schema=SET_HOME_STATE_SCHEMA
         )
