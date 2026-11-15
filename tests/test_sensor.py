@@ -36,6 +36,7 @@ async def test_smart_meter_power_sensor(hass, mock_config_entry_v2, mock_evon_ap
     assert float(state.state) == 1500.0
     assert state.attributes.get("unit_of_measurement") == "W"
     assert state.attributes.get("device_class") == "power"
+    assert state.attributes.get("state_class") == "measurement"
 
 
 @pytest.mark.asyncio
@@ -50,6 +51,8 @@ async def test_smart_meter_energy_sensor(hass, mock_config_entry_v2, mock_evon_a
     assert float(state.state) == 12345.67
     assert state.attributes.get("unit_of_measurement") == "kWh"
     assert state.attributes.get("device_class") == "energy"
+    # The Energy Dashboard needs a monotonic counter (AGENTS.md: use energy_total).
+    assert state.attributes.get("state_class") == "total_increasing"
 
 
 @pytest.mark.asyncio
@@ -64,6 +67,9 @@ async def test_smart_meter_daily_energy_sensor(hass, mock_config_entry_v2, mock_
     assert state is not None
     assert float(state.state) == 45.5
     assert state.attributes.get("unit_of_measurement") == "kWh"
+    # Rolling window that can decrease: never an energy/total sensor (AGENTS.md).
+    assert state.attributes.get("state_class") == "measurement"
+    assert state.attributes.get("device_class") is None
 
 
 @pytest.mark.asyncio
@@ -142,6 +148,7 @@ async def test_smart_meter_feed_in_energy_sensor(hass, mock_config_entry_v2, moc
     assert float(state.state) == 100.5
     assert state.attributes.get("unit_of_measurement") == "kWh"
     assert state.attributes.get("device_class") == "energy"
+    assert state.attributes.get("state_class") == "total_increasing"
 
 
 @pytest.mark.asyncio
@@ -192,3 +199,34 @@ async def test_websocket_status_sensor_is_enum_with_translatable_states(
     assert state.attributes.get("device_class") == "enum"
     assert state.attributes.get("options") == ["connected", "disconnected", "disabled"]
     assert state.state in state.attributes["options"]
+
+
+@pytest.mark.parametrize(
+    ("key", "device_class", "state_class", "unit"),
+    [
+        ("temperature", "temperature", "measurement", "°C"),
+        ("wind_speed", "wind_speed", "measurement", "km/h"),
+        ("brightness", "illuminance", "measurement", "lx"),
+        ("sun_north", None, "measurement", "kLx"),
+        ("sun_east", None, "measurement", "kLx"),
+        ("sun_south", None, "measurement", "kLx"),
+        ("sun_west", None, "measurement", "kLx"),
+        ("temp_min_today", "temperature", "measurement", "°C"),
+        ("temp_max_today", "temperature", "measurement", "°C"),
+        ("wind_max_today", "wind_speed", "measurement", "km/h"),
+        # Lifetime extremes are not live measurements: no statistics.
+        ("temp_min", "temperature", None, "°C"),
+        ("temp_max", "temperature", None, "°C"),
+        ("wind_max", "wind_speed", None, "km/h"),
+        ("last_rain", "timestamp", None, None),
+        ("last_rain_in_days", None, "measurement", "d"),
+    ],
+)
+def test_weather_sensor_classes(key, device_class, state_class, unit):
+    """Weather sensors carry the device/state class and unit HA needs for history."""
+    from custom_components.evon.sensor import WEATHER_SENSORS
+
+    desc = next(d for d in WEATHER_SENSORS if d.key == key)
+    assert desc.device_class == device_class
+    assert desc.state_class == state_class
+    assert desc.native_unit_of_measurement == unit
