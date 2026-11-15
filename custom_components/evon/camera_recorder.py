@@ -139,6 +139,17 @@ class EvonCameraRecorder:
                 f"Not enough free disk space to record (need {MIN_RECORDING_FREE_DISK_BYTES // 1_048_576} MB)"
             )
 
+        # Encoding happens only at the end; without PyAV/Pillow the whole recording
+        # would be buffered in memory and then thrown away (MEDIA-5).
+        try:
+            libraries_ok = await self._hass.async_add_executor_job(_recording_libraries_available)
+        except BaseException:
+            self._state = RecordingState.IDLE
+            raise
+        if not libraries_ok:
+            self._state = RecordingState.IDLE
+            raise HomeAssistantError(_MISSING_LIBRARIES_MESSAGE)
+
         if self._stop_requested:
             _LOGGER.debug("Recording for %s was stopped before it started", self._camera.entity_id)
             self._state = RecordingState.IDLE
@@ -337,11 +348,7 @@ class EvonCameraRecorder:
             from PIL import Image
         except ImportError as err:
             _LOGGER.error("Camera recording requires PyAV and Pillow packages. Install with: pip install PyAV Pillow")
-            raise HomeAssistantError(
-                "Recording failed: the PyAV/Pillow packages are not available in this "
-                "Home Assistant environment. They normally ship with HA Core; install "
-                "them with 'pip install PyAV Pillow' in the HA Python environment."
-            ) from err
+            raise HomeAssistantError(_MISSING_LIBRARIES_MESSAGE) from err
 
         mp4_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -499,6 +506,24 @@ class EvonCameraRecorder:
         if self._last_recording_path:
             attrs["last_recording_path"] = self._last_recording_path
         return attrs
+
+
+_MISSING_LIBRARIES_MESSAGE = (
+    "Recording failed: the PyAV/Pillow packages are not available in this "
+    "Home Assistant environment. They normally ship with HA Core; install "
+    "them with 'pip install PyAV Pillow' in the HA Python environment."
+)
+
+
+def _recording_libraries_available() -> bool:
+    """Return True if PyAV and Pillow can be imported (blocking import; executor)."""
+    try:
+        import av  # noqa: F401
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        _LOGGER.error("Camera recording requires PyAV and Pillow packages. Install with: pip install PyAV Pillow")
+        return False
+    return True
 
 
 def _free_disk_bytes(path: Path) -> int | None:

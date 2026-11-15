@@ -52,9 +52,15 @@ def recorder(mock_hass, mock_camera):
 @pytest.fixture(autouse=True)
 def _plenty_of_disk_space():
     """Keep start-up checks independent of the test runner's real free space."""
-    with patch(
-        "custom_components.evon.camera_recorder._free_disk_bytes",
-        return_value=100 * 1024**3,
+    with (
+        patch(
+            "custom_components.evon.camera_recorder._free_disk_bytes",
+            return_value=100 * 1024**3,
+        ),
+        patch(
+            "custom_components.evon.camera_recorder._recording_libraries_available",
+            return_value=True,
+        ),
     ):
         yield
 
@@ -161,6 +167,26 @@ class TestRecorderState:
         ):
             await recorder.async_start(max_duration=60)
         assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_start_refused_without_pyav(self, recorder, mock_camera):
+        """Regression (MEDIA-5): without PyAV the whole recording was buffered in RAM
+        and only discarded at encode time. The start must fail instead."""
+        from homeassistant.exceptions import HomeAssistantError
+
+        from custom_components.evon.camera_recorder import RecordingState
+
+        with (
+            patch(
+                "custom_components.evon.camera_recorder._recording_libraries_available",
+                return_value=False,
+            ),
+            pytest.raises(HomeAssistantError, match="PyAV"),
+        ):
+            await recorder.async_start(max_duration=60)
+        assert recorder.state == RecordingState.IDLE
+        assert recorder._task is None
+        mock_camera.async_camera_image.assert_not_called()
 
     def test_free_disk_bytes_uses_nearest_existing_parent(self, tmp_path):
         from custom_components.evon.camera_recorder import _free_disk_bytes
