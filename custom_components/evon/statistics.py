@@ -43,7 +43,10 @@ import logging
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
-from homeassistant.components.recorder.statistics import async_add_external_statistics
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
 
 try:
     from homeassistant.components.recorder.models.statistics import StatisticMeanType
@@ -57,6 +60,11 @@ _LOGGER = logging.getLogger(__name__)
 
 # Minimum interval between statistics imports (avoid spamming)
 MIN_IMPORT_INTERVAL = timedelta(hours=1)
+
+# How far back the import looks for the stored sum it continues from. A
+# regular import finds it at the baseline row (written by the previous import);
+# after a longer outage the latest older row is used instead.
+STORED_SUM_LOOKBACK = timedelta(days=800)
 
 # Key for storing rate-limit state in hass.data (survives reloads correctly)
 _HASS_DATA_KEY = "evon_statistics_last_import_times"
@@ -161,6 +169,33 @@ async def import_energy_statistics(
     _get_last_import_times(hass)[meter_id] = dt_util.now()
 
 
+async def _async_get_stored_sum(hass: HomeAssistant, statistic_id: str, at: datetime) -> float:
+    """Return the stored cumulative sum of the latest row starting at or before ``at``.
+
+    Every import rewrites its window from the row before it (the baseline).
+    Continuing from the stored sum keeps rows that already left the window
+    consistent with the rewritten ones; re-basing at 0 turned the change of the
+    day (or month) that just left the window into 0. Returns 0.0 only when
+    nothing is stored yet. Runs on the recorder's executor, as HA requires for
+    database reads.
+    """
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        at - STORED_SUM_LOOKBACK,
+        at + timedelta(seconds=1),
+        {statistic_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    stored = 0.0
+    for row in (rows or {}).get(statistic_id, []):  # ascending by start
+        if row.get("sum") is not None:
+            stored = float(row["sum"])
+    return stored
+
+
 async def _import_meter_statistics(
     hass: HomeAssistant,
     statistic_id: str,
@@ -224,17 +259,17 @@ async def _import_meter_statistics(
     # This ensures the first day's "change" value is correct regardless of old data
     statistics: list[StatisticData] = []
 
-    # Add baseline point (day before window starts) with sum=0
-    # This overwrites any old data at this point and ensures correct change calculation
+    # Baseline point (day before the window): the stored sum there, so the
+    # rewritten window continues the history instead of re-basing it at 0.
     baseline_date = window_start - timedelta(days=1)
+    cumulative_sum = await _async_get_stored_sum(hass, statistic_id, baseline_date)
     statistics.append(
         StatisticData(
             start=baseline_date,
-            sum=0.0,
+            sum=cumulative_sum,
         )
     )
 
-    cumulative_sum = 0.0
     for day_index, daily_value in enumerate(cleaned_values):
         # Calculate the date for this entry
         day_date = window_start + timedelta(days=day_index)
@@ -343,21 +378,21 @@ async def _import_monthly_statistics(
     # Build statistics data with a baseline point before the window
     statistics: list[StatisticData] = []
 
-    # Add baseline point (month before window starts) with sum=0
+    # Baseline point (month before the window), continuing the stored sum
     baseline_year = window_start.year
     baseline_month = window_start.month - 1
     if baseline_month <= 0:
         baseline_month = 12
         baseline_year -= 1
     baseline_date = window_start.replace(year=baseline_year, month=baseline_month, day=1)
+    cumulative_sum = await _async_get_stored_sum(hass, statistic_id, baseline_date)
     statistics.append(
         StatisticData(
             start=baseline_date,
-            sum=0.0,
+            sum=cumulative_sum,
         )
     )
 
-    cumulative_sum = 0.0
     for month_index, monthly_value in enumerate(cleaned_values):
         # Calculate the month for this entry
         month_year = window_start.year
