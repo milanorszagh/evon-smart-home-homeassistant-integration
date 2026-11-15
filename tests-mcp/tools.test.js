@@ -362,3 +362,149 @@ test("controlAllDevices keeps at most 2 commands in flight and reports every dev
   assert.equal(results.filter((r) => r.endsWith(": success")).length, 5);
   assert.deepEqual(new Set(api.calls().map((c) => c.path)), new Set(devices.map((d) => `/api/instances/${d.ID}/AmznTurnOff`)));
 });
+
+// ---------------------------------------------------------------------------
+// Control tools: what reaches the controller
+// ---------------------------------------------------------------------------
+
+test("light_control on/off/brightness send AmznTurnOn, AmznTurnOff, AmznSetBrightness [n]", async () => {
+  await callTool("light_control", { light_id: "SC1_M01.Light1", action: "on" });
+  await callTool("light_control", { light_id: "SC1_M01.Light1", action: "off" });
+  await callTool("light_control", { light_id: "SC1_M01.Light1", action: "brightness", brightness: 40 });
+  assert.deepEqual(api.calls(), [
+    { path: "/api/instances/SC1_M01.Light1/AmznTurnOn", body: [] },
+    { path: "/api/instances/SC1_M01.Light1/AmznTurnOff", body: [] },
+    { path: "/api/instances/SC1_M01.Light1/AmznSetBrightness", body: [40] },
+  ]);
+  await assert.rejects(callTool("light_control", { light_id: "SC1_M01.Light1", action: "brightness" }), /brightness parameter is required/);
+  await assert.rejects(callTool("light_control", { light_id: "SC1_M09.Blind1", action: "on" }), /cannot be controlled/);
+});
+
+test("light_control toggle reads IsOn and sends the opposite", async () => {
+  await callTool("light_control", { light_id: "SC1_M01.Light1", action: "toggle" }); // on -> off
+  await callTool("light_control", { light_id: "SC1_M01.Light2", action: "toggle" }); // off -> on
+  assert.deepEqual(api.calls().map((c) => c.path), [
+    "/api/instances/SC1_M01.Light1/AmznTurnOff",
+    "/api/instances/SC1_M01.Light2/AmznTurnOn",
+  ]);
+});
+
+test("blind_control: up/down/stop are Open/Close/Stop, position is AmznSetPercentage without inversion", async () => {
+  for (const action of ["up", "down", "stop"]) {
+    await callTool("blind_control", { blind_id: "SC1_M09.Blind1", action });
+  }
+  await callTool("blind_control", { blind_id: "SC1_M09.Blind1", action: "position", position: 30 });
+  await callTool("blind_control", { blind_id: "SC1_M09.Blind1", action: "angle", angle: 70 });
+  assert.deepEqual(api.calls(), [
+    { path: "/api/instances/SC1_M09.Blind1/Open", body: [] },
+    { path: "/api/instances/SC1_M09.Blind1/Close", body: [] },
+    { path: "/api/instances/SC1_M09.Blind1/Stop", body: [] },
+    { path: "/api/instances/SC1_M09.Blind1/AmznSetPercentage", body: [30] },
+    { path: "/api/instances/SC1_M09.Blind1/SetAngle", body: [70] },
+  ]);
+  await assert.rejects(callTool("blind_control", { blind_id: "SC1_M09.Blind1", action: "position" }), /position parameter is required/);
+  await assert.rejects(callTool("blind_control", { blind_id: "SC1_M09.Blind1", action: "angle" }), /angle parameter is required/);
+});
+
+test("blind_control_all sends the command to every blind", async () => {
+  const text = await callTool("blind_control_all", { action: "position", position: 100 });
+  assert.deepEqual(api.calls().map((c) => [c.path, c.body]).sort(), [
+    ["/api/instances/SC1_M09.Blind1/AmznSetPercentage", [100]],
+    ["/api/instances/SC1_M09.Blind2/AmznSetPercentage", [100]],
+  ]);
+  assert.match(text, /Set 2 blinds to position \(100\)/);
+});
+
+test("climate_control presets and temperature use the Write* methods", async () => {
+  await callTool("climate_control", { climate_id: "ClimateControlUniversal1", action: "comfort" });
+  await callTool("climate_control", { climate_id: "ClimateControlUniversal1", action: "eco" });
+  await callTool("climate_control", { climate_id: "Clima2", action: "away" });
+  await callTool("climate_control", { climate_id: "Clima2", action: "set_temperature", temperature: 21.5 });
+  assert.deepEqual(api.calls(), [
+    { path: "/api/instances/ClimateControlUniversal1/WriteDayMode", body: [] },
+    { path: "/api/instances/ClimateControlUniversal1/WriteNightMode", body: [] },
+    { path: "/api/instances/Clima2/WriteFreezeMode", body: [] },
+    { path: "/api/instances/Clima2/WriteCurrentSetTemperature", body: [21.5] },
+  ]);
+  api.reset();
+  await assert.rejects(callTool("climate_control", { climate_id: "Clima2", action: "set_temperature" }), /temperature parameter is required/);
+  assert.deepEqual(api.calls(), []);
+});
+
+test("climate_control_all sets the preset in every room", async () => {
+  await callTool("climate_control_all", { action: "eco" });
+  assert.deepEqual(api.calls().map((c) => c.path).sort(), [
+    "/api/instances/Clima2/WriteNightMode",
+    "/api/instances/ClimateControlUniversal1/WriteNightMode",
+  ]);
+});
+
+test("set_home_state activates the home-state instance", async () => {
+  await callTool("set_home_state", { state: "night" });
+  await callTool("set_home_state", { state: "at_home" });
+  assert.deepEqual(api.calls(), [
+    { path: "/api/instances/HomeStateNight/Activate", body: [] },
+    { path: "/api/instances/HomeStateAtHome/Activate", body: [] },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// Read-only tools and resources
+// ---------------------------------------------------------------------------
+
+test("list tools return the devices with their state", async () => {
+  assert.deepEqual(JSON.parse(await callTool("list_lights")), [
+    { id: "SC1_M01.Light1", name: "Kitchen", isOn: true, brightness: 60 },
+    { id: "SC1_M01.Light2", name: "Hall relay", isOn: false, brightness: 0 },
+  ]);
+  assert.deepEqual(JSON.parse(await callTool("list_blinds")), [
+    { id: "SC1_M09.Blind1", name: "Living blind", position: 20, angle: 40, isMoving: false },
+    { id: "SC1_M09.Blind2", name: "Bedroom blind", position: 80, angle: 0, isMoving: false },
+  ]);
+  assert.deepEqual(JSON.parse(await callTool("list_climate")), [
+    { id: "ClimateControlUniversal1", name: "Living", setTemperature: 22, actualTemperature: 21 },
+    { id: "Clima2", name: "Bath", setTemperature: 24, actualTemperature: 22.6 },
+  ]);
+  const homeStates = await callTool("list_home_states");
+  assert.match(homeStates, /^Current home state: Night/);
+  assert.ok(!homeStates.includes("System.HomeStateTemplate"), "System.* templates are skipped");
+  assert.deepEqual(api.calls(), [], "listing sends no commands");
+});
+
+test("list_sensors filters sensor-like classes and by type", async () => {
+  assert.deepEqual(JSON.parse(await callTool("list_sensors")).map((s) => s.ID), ["TempSensor1", "Motion1"]);
+  assert.deepEqual(JSON.parse(await callTool("list_sensors", { type: "motion" })).map((s) => s.ID), ["Motion1"]);
+});
+
+test("generic read tools: list_apps, list_instances, get_instance, get_property", async () => {
+  assert.deepEqual(JSON.parse(await callTool("list_apps")), [{ fullName: "App.One", autoStart: true }]);
+  assert.deepEqual(JSON.parse(await callTool("list_instances", { filter: "blind" })).map((i) => i.ID), ["SC1_M09.Blind1", "SC1_M09.Blind2"]);
+  assert.equal(JSON.parse(await callTool("list_instances")).length, INSTANCES.length);
+  assert.deepEqual(JSON.parse(await callTool("get_instance", { instance_id: "SC1_M01.Light1" })), DETAILS["SC1_M01.Light1"]);
+  assert.equal(JSON.parse(await callTool("get_property", { instance_id: "SC1_M09.Blind1", property: "Position" })), 20);
+  assert.deepEqual(api.requests.find((r) => r.path.endsWith("/Position")), { method: "GET", path: "/api/instances/SC1_M09.Blind1/Position", body: undefined });
+  await assert.rejects(callTool("get_instance", { instance_id: "../apps" }), /Invalid instance ID/);
+  await assert.rejects(callTool("get_property", { instance_id: "SC1_M09.Blind1", property: "a/b" }), /Invalid instance ID/);
+});
+
+test("per-type resources return the same data as the list tools", async () => {
+  assert.deepEqual(await readResource("evon://lights"), JSON.parse(await callTool("list_lights")));
+  assert.deepEqual(await readResource("evon://blinds"), JSON.parse(await callTool("list_blinds")));
+  assert.deepEqual(await readResource("evon://climate"), JSON.parse(await callTool("list_climate")));
+  assert.deepEqual(await readResource("evon://bathroom_radiators"), JSON.parse(await callTool("list_bathroom_radiators")));
+  const homeState = await readResource("evon://home_state");
+  assert.equal(homeState.current, "Night");
+  assert.equal(homeState.currentId, "HomeStateNight");
+  assert.deepEqual(homeState.available.map((s) => s.id), ["HomeStateAtHome", "HomeStateNight"]);
+});
+
+test("every registered tool and resource is exercised by this file", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL(import.meta.url), "utf8");
+  for (const name of server.tools.keys()) {
+    assert.ok(source.includes(`callTool("${name}"`) || source.includes(`accepts("${name}"`), `tool ${name} has no handler test`);
+  }
+  for (const uri of server.resources.keys()) {
+    assert.ok(source.includes(`readResource("${uri}")`), `resource ${uri} has no handler test`);
+  }
+});

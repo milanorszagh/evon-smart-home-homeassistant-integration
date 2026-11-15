@@ -60,11 +60,8 @@ test("registerAllTools registers expected tool names", async () => {
   const server = new FakeServer();
   registerAllTools(server);
 
-  for (const name of EXPECTED_TOOLS) {
-    assert.ok(server.tools.has(name), `missing tool: ${name}`);
-  }
-
-  assert.ok(server.tools.size >= EXPECTED_TOOLS.length);
+  // Exact set: a new or renamed tool must be added here (and to the docs) on purpose.
+  assert.deepEqual([...server.tools.keys()].sort(), EXPECTED_TOOLS);
 });
 
 test("registerAllResources registers expected resource URIs", async () => {
@@ -72,9 +69,5 @@ test("registerAllResources registers expected resource URIs", async () => {
   const server = new FakeServer();
   registerAllResources(server);
 
-  for (const uri of EXPECTED_RESOURCES) {
-    assert.ok(server.resources.has(uri), `missing resource: ${uri}`);
-  }
-
-  assert.ok(server.resources.size >= EXPECTED_RESOURCES.length);
+  assert.deepEqual([...server.resources.keys()].sort(), EXPECTED_RESOURCES);
 });
