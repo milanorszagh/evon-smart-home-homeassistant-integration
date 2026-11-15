@@ -317,6 +317,9 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
         # land mid-flight, and the snapshot comparison in
         # _schedule_post_command_recheck must not mistake it for silence.
         recheck_snapshot = self._recheck_snapshot()
+        # A pending optimistic state older than the 30 s backstop is no longer
+        # trusted (e.g. a lost toggle): drop it before the guards below read it.
+        self._clear_optimistic_state_if_expired()
         # Guard against double-tap: if we already sent a turn-off, don't toggle again
         if self._optimistic_is_on is False:
             _LOGGER.debug(
@@ -327,6 +330,14 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
 
         data = self._get_data()
         current_is_on = data.get("is_on", False) if data else False
+
+        if not current_is_on and self._optimistic_is_on is True:
+            # A turn_on was sent but the device has not reported the radiator on
+            # yet. Toggling now could switch it ON if the turn_on was lost, and
+            # skipping silently would leave it heating for EnableForMins.
+            raise HomeAssistantError(
+                f"Radiator {self._device_name}: turn-on not confirmed yet, try turning it off again in a few seconds"
+            )
 
         if not current_is_on:
             _LOGGER.debug(

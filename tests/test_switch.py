@@ -609,3 +609,98 @@ class TestWsConfirmationDuringCommand:
 
         mock_schedule.assert_called_once()
         assert switch._recheck_cancel is not None
+
+
+# =============================================================================
+# Unit-style helpers (real EvonBathroomRadiatorSwitch, MagicMock coordinator)
+# =============================================================================
+
+
+def _make_radiator(*, is_on, time_remaining=-1, ws_connected=True, ws_timestamp=None):
+    """Create a radiator backed by a MagicMock coordinator (fresh data dict)."""
+    from unittest.mock import MagicMock
+
+    from custom_components.evon.switch import EvonBathroomRadiatorSwitch
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=ws_timestamp)
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.get_entity_data = MagicMock(
+        return_value={"id": "radiator_1", "is_on": is_on, "duration_mins": 30, "time_remaining": time_remaining}
+    )
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    api = MagicMock()
+    api.turn_on_bathroom_radiator = AsyncMock()
+    api.turn_off_bathroom_radiator = AsyncMock()
+    radiator = EvonBathroomRadiatorSwitch(coordinator, "radiator_1", "Radiator", "", entry, api)
+    radiator.hass = MagicMock()
+    radiator.entity_id = "switch.radiator"
+    radiator.async_write_ha_state = MagicMock()
+    return radiator
+
+
+class TestRadiatorTurnOffWhileTurnOnPending:
+    """turn_off right after an unconfirmed turn_on (CTRL-3).
+
+    The radiator only has a toggle, so turn_off must never toggle while the device
+    reports it off — but silently dropping the request leaves a 30 min heater
+    running while the user believes they switched it off.
+    """
+
+    @pytest.mark.asyncio
+    async def test_turn_off_while_on_unconfirmed_raises_and_sends_nothing(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        radiator = _make_radiator(is_on=False)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_on()
+            with pytest.raises(HomeAssistantError, match="not confirmed"):
+                await radiator.async_turn_off()
+
+        radiator._api.turn_off_bathroom_radiator.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_turn_off_after_device_reports_on_toggles(self):
+        """Device reports on (time_remaining not yet reported keeps optimistic on):
+        the toggle is safe and is sent."""
+        radiator = _make_radiator(is_on=False)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_on()
+            radiator.coordinator.get_entity_data.return_value = {
+                "id": "radiator_1",
+                "is_on": True,
+                "duration_mins": 30,
+                "time_remaining": -1,
+            }
+            radiator._handle_coordinator_update()
+            assert radiator._optimistic_is_on is True  # still waiting for time_remaining
+            await radiator.async_turn_off()
+
+        radiator._api.turn_off_bathroom_radiator.assert_awaited_once_with("radiator_1")
+        assert radiator.is_on is False
+
+    @pytest.mark.asyncio
+    async def test_expired_double_tap_guard_allows_retry(self):
+        """A stale optimistic off (lost toggle, no state write since) must not block
+        a retry beyond the 30 s backstop."""
+        from custom_components.evon.const import OPTIMISTIC_STATE_TIMEOUT
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_off()
+            radiator._optimistic_state_set_at -= OPTIMISTIC_STATE_TIMEOUT + 1
+            await radiator.async_turn_off()
+
+        assert radiator._api.turn_off_bathroom_radiator.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_fresh_double_tap_guard_still_blocks(self):
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_off()
+            await radiator.async_turn_off()
+
+        radiator._api.turn_off_bathroom_radiator.assert_awaited_once()
