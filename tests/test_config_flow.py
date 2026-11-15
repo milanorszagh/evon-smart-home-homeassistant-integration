@@ -305,6 +305,46 @@ async def test_config_flow_already_configured(hass):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new_host", ["evon.local", "HTTP://EVON.LOCAL:80/", "http://evon.local"])
+async def test_config_flow_already_configured_other_spelling(hass, new_host):
+    """The same controller under another spelling is a duplicate (SETUP-6).
+
+    The existing entry keeps the unique_id it was created with (an older version
+    stored the host verbatim); detection must not depend on rewriting it.
+    """
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from custom_components.evon.const import CONNECTION_TYPE_LOCAL, DOMAIN
+
+    existing_entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            "connection_type": CONNECTION_TYPE_LOCAL,
+            "host": "http://Evon.Local:80",
+            "username": TEST_USERNAME,
+            "password": TEST_PASSWORD,
+        },
+        unique_id="local_http://Evon.Local:80",
+    )
+    existing_entry.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"connection_type": CONNECTION_TYPE_LOCAL}
+    )
+    with patch("custom_components.evon.config_flow.EvonApi") as mock_api_class:
+        mock_api_class.return_value = AsyncMock(test_connection=AsyncMock(return_value=True))
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"host": new_host, "username": TEST_USERNAME, "password": TEST_PASSWORD}
+        )
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "already_configured"
+    assert existing_entry.unique_id == "local_http://Evon.Local:80"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+@pytest.mark.asyncio
 async def test_config_flow_reconfigure(hass, mock_evon_api_class, no_websocket):
     """Test reconfiguration flow.
 

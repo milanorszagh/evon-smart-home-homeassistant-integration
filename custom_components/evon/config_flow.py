@@ -105,8 +105,14 @@ def normalize_host(host: str) -> str:
     if len(host) > MAX_HOST_LENGTH + 10:  # Allow extra for scheme prefix
         raise InvalidHostError("Host URL is too long")
 
-    # If no scheme, add http://
-    if not host.startswith(("http://", "https://")):
+    # The scheme is case-insensitive; only http and https reach the controller.
+    if "://" in host:
+        scheme, rest = host.split("://", 1)
+        scheme = scheme.lower()
+        if scheme not in ("http", "https"):
+            raise InvalidHostError("Only http:// and https:// are supported")
+        host = f"{scheme}://{rest}"
+    else:
         host = f"http://{host}"
 
     # Parse and reconstruct to normalize
@@ -122,34 +128,51 @@ def normalize_host(host: str) -> str:
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise InvalidHostError("Host must not contain a username or password")
 
-    # Extract hostname without port
+    # Extract hostname without port (urlparse lower-cases it: host names are
+    # case-insensitive, so one controller gets one unique_id)
     hostname = parsed.hostname or ""
+    if not hostname:
+        raise InvalidHostError("Invalid host URL: No valid host found")
 
     # Validate hostname length
     if len(hostname) > MAX_HOST_LENGTH:
         raise InvalidHostError("Hostname is too long")
 
     # Validate hostname format
-    if hostname:
-        # Check if it's a valid IP address (v4 or v6)
-        try:
-            ipaddress.ip_address(hostname)
-        except ValueError:
-            # Not an IP - validate as hostname
-            if not re.match(r"^[a-zA-Z0-9]([a-zA-Z0-9\-\.]*[a-zA-Z0-9])?$", hostname):
-                raise InvalidHostError("Invalid hostname format") from None
-
-    # Validate port if specified (must be 1-65535)
+    is_ipv6 = False
     try:
-        if parsed.port is not None and (parsed.port < 1 or parsed.port > 65535):
-            raise InvalidHostError(f"Invalid port number: {parsed.port}")
+        is_ipv6 = ipaddress.ip_address(hostname).version == 6
+    except ValueError:
+        # Not an IP - validate as DNS labels (no empty label, no leading/trailing hyphen)
+        if not re.match(r"^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))*$", hostname):
+            raise InvalidHostError("Invalid hostname format") from None
+
+    # Validate port if specified. urlparse itself raises ValueError for a
+    # non-numeric port or one above 65535, so only 0 is left to reject here.
+    try:
+        port = parsed.port
     except ValueError as err:
         raise InvalidHostError("Invalid port number") from err
+    if port == 0:
+        raise InvalidHostError("Invalid port number: 0")
+    if port is None and parsed.netloc.endswith(":"):
+        raise InvalidHostError("Invalid port number: empty")
 
-    # Reconstruct URL without trailing slash
-    normalized = f"{parsed.scheme}://{parsed.netloc}"
+    # Reconstruct URL without path, trailing slash or the scheme's default port
+    netloc = f"[{hostname}]" if is_ipv6 else hostname
+    if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
+        netloc = f"{netloc}:{port}"
+    return f"{parsed.scheme}://{netloc}"
 
-    return normalized
+
+def _canonical_local_host(host: str | None) -> str | None:
+    """Canonical form of a stored local host, or None if it no longer validates."""
+    if not host:
+        return None
+    try:
+        return normalize_host(host)
+    except InvalidHostError:
+        return None
 
 
 def validate_engine_id(engine_id: str) -> str | None:
@@ -318,6 +341,14 @@ class EvonConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         # Check if already configured
                         await self.async_set_unique_id(f"local_{user_input[CONF_HOST]}")
                         self._abort_if_unique_id_configured()
+                        # Entries created before host normalisation keep their
+                        # verbatim unique_id; compare their canonical host too.
+                        for entry in self._async_current_entries(include_ignore=False):
+                            if (
+                                entry.data.get(CONF_CONNECTION_TYPE, CONNECTION_TYPE_LOCAL) == CONNECTION_TYPE_LOCAL
+                                and _canonical_local_host(entry.data.get(CONF_HOST)) == user_input[CONF_HOST]
+                            ):
+                                return self.async_abort(reason="already_configured")
 
                         return self.async_create_entry(
                             title=f"Evon ({user_input[CONF_HOST]})",

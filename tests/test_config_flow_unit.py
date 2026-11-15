@@ -111,8 +111,11 @@ class TestNormalizeHostEdgeCases:
         """Test normalizing various IPv4 formats."""
         # Standard IP
         assert normalize_host("192.168.1.1") == "http://192.168.1.1"
-        # With explicit port
-        assert normalize_host("192.168.1.1:80") == "http://192.168.1.1:80"
+        # The scheme's default port is dropped (same controller, one unique_id)
+        assert normalize_host("192.168.1.1:80") == "http://192.168.1.1"
+        assert normalize_host("https://192.168.1.1:443") == "https://192.168.1.1"
+        # A non-default port is kept
+        assert normalize_host("https://192.168.1.1:80") == "https://192.168.1.1:80"
         # High port number
         assert normalize_host("192.168.1.1:65535") == "http://192.168.1.1:65535"
 
@@ -142,19 +145,33 @@ class TestNormalizeHostEdgeCases:
         result = normalize_host("http://192.168.1.1#section")
         assert result == "http://192.168.1.1"
 
-    def test_normalize_uppercase_scheme(self):
-        """Test uppercase scheme gets http:// prefix added."""
-        # normalize_host only checks for lowercase http:// and https://
-        # Uppercase schemes get http:// prepended, treating them as hostnames
-        result = normalize_host("HTTP://192.168.1.1")
-        # This is expected current behavior (HTTP: treated as host)
-        # To support uppercase schemes, the function would need modification
-        assert "192.168.1.1" in result or "HTTP:" in result
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("HTTP://192.168.1.1", "http://192.168.1.1"),
+            ("Https://Evon.Local", "https://evon.local"),
+        ],
+    )
+    def test_normalize_uppercase_scheme(self, host, expected):
+        """The scheme is case-insensitive (SETUP-5)."""
+        assert normalize_host(host) == expected
 
     def test_normalize_mixed_case_host(self):
-        """Test that hostname case is preserved."""
-        result = normalize_host("Evon.Local")
-        assert result == "http://Evon.Local"
+        """Host names are case-insensitive: lower-case them so one controller has one unique_id (SETUP-6)."""
+        assert normalize_host("Evon.Local") == "http://evon.local"
+
+    def test_normalize_ipv6_keeps_brackets(self):
+        assert normalize_host("http://[FE80::1]:8080") == "http://[fe80::1]:8080"
+        assert normalize_host("[::1]") == "http://[::1]"
+
+    @pytest.mark.parametrize(
+        "host",
+        ["ftp://192.168.1.1", "ws://evon.local", "file:///etc/passwd", "192.168.1.1:", "http://evon.local:", "a..b"],
+    )
+    def test_normalize_rejects_other_schemes_and_malformed_hosts(self, host):
+        """Only http/https; an empty port or empty DNS label is not a host (SETUP-5)."""
+        with pytest.raises(InvalidHostError):
+            normalize_host(host)
 
     def test_normalize_localhost(self):
         """Test normalizing localhost."""
@@ -166,16 +183,11 @@ class TestNormalizeHostEdgeCases:
         result = normalize_host("\t192.168.1.1\n")
         assert result == "http://192.168.1.1"
 
-    def test_normalize_invalid_port_zero(self):
-        """Test that port 0 raises error."""
-        # Note: urlparse may handle this differently
-        # Port 0 might be interpreted as no port
-        try:
-            result = normalize_host("192.168.1.1:0")
-            # If it doesn't raise, verify result
-            assert "192.168.1.1" in result
-        except InvalidHostError:
-            pass  # Expected for port 0
+    @pytest.mark.parametrize("host", ["192.168.1.1:0", "192.168.1.1:65536", "192.168.1.1:99999", "192.168.1.1:abc"])
+    def test_normalize_invalid_port(self, host):
+        """Ports outside 1-65535 (and non-numeric ports) are rejected (TQ-SETUP-6)."""
+        with pytest.raises(InvalidHostError, match="port"):
+            normalize_host(host)
 
 
 class TestValidationFunctions:
