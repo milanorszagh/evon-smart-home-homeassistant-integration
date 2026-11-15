@@ -1720,3 +1720,124 @@ class TestWebSocketReconnect:
         # The 3-failure grace cache survives the reconnect: a transient poll error
         # right after it still returns the last good data.
         assert coordinator._last_successful_data is not None
+
+
+@requires_ha_test_framework
+class TestPollDetailFailures:
+    """Failed detail GETs during a poll (COORD-7 / COORD-8)."""
+
+    @pytest.fixture
+    def mock_config_entry(self) -> MockConfigEntry:
+        """Create a mock config entry."""
+        return MockConfigEntry(
+            domain="evon",
+            title="Evon Smart Home",
+            data={
+                "host": TEST_HOST,
+                "username": TEST_USERNAME,
+                "password": TEST_PASSWORD,
+            },
+            options={
+                "scan_interval": 30,
+                "sync_areas": False,
+                "http_only": True,
+            },
+            entry_id="test_detail_failures_entry",
+        )
+
+    async def _setup(self, hass, entry):
+        entry.add_to_hass(hass)
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        return hass.data[DOMAIN][entry.entry_id]["coordinator"]
+
+    async def test_all_detail_fetches_failing_is_a_poll_failure(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """COORD-8: instance list OK but every detail GET timed out → a failed poll:
+        the counter increments and the cached good data is kept, not replaced by
+        empty entity lists."""
+        from custom_components.evon.api import EvonConnectionError
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        good = coordinator._last_successful_data
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=EvonConnectionError("timeout"))
+        await coordinator.async_refresh()
+
+        assert coordinator._consecutive_failures == 1
+        assert coordinator._last_successful_data is good
+        assert coordinator.data is good
+        assert coordinator.get_entity_data("lights", "light_1") is not None
+
+    async def test_auth_error_on_detail_fetch_starts_reauth(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """COORD-8: an auth failure that only shows up on detail GETs must not be
+        swallowed as a per-instance miss."""
+        from homeassistant.exceptions import ConfigEntryAuthFailed
+
+        from custom_components.evon.api import EvonAuthError
+
+        coordinator = await self._setup(hass, mock_config_entry)
+
+        def _get_instance(instance_id):
+            if instance_id == "light_1":
+                raise EvonAuthError("bad credentials")
+            return MOCK_INSTANCE_DETAILS.get(instance_id, {})
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=_get_instance)
+        with pytest.raises(ConfigEntryAuthFailed):
+            await coordinator._async_update_data()
+
+    async def test_rate_limit_on_detail_fetch_keeps_cache_without_reauth(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        from custom_components.evon.api import EvonRateLimitError
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        good = coordinator._last_successful_data
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=EvonRateLimitError("throttled"))
+        result = await coordinator._async_update_data()
+
+        assert result is good
+        assert coordinator._consecutive_failures == 1
+
+    async def test_single_instance_miss_keeps_previous_entity(
+        self,
+        hass: HomeAssistant,
+        mock_evon_api_class,
+        mock_config_entry: MockConfigEntry,
+    ) -> None:
+        """COORD-7: one failed GET must not drop the entity until the next poll —
+        its previous data stays, and its WS events are still applied."""
+        from custom_components.evon.api import EvonConnectionError
+
+        coordinator = await self._setup(hass, mock_config_entry)
+        previous = coordinator.get_entity_data("lights", "light_1")
+        assert previous is not None and previous["is_on"] is True
+
+        def _get_instance(instance_id):
+            if instance_id == "light_1":
+                raise EvonConnectionError("timeout")
+            return MOCK_INSTANCE_DETAILS.get(instance_id, {})
+
+        mock_evon_api_class.get_instance = AsyncMock(side_effect=_get_instance)
+        await coordinator.async_refresh()
+
+        assert coordinator._consecutive_failures == 0
+        assert coordinator.get_entity_data("lights", "light_1") == previous
+        assert any(light["id"] == "light_1" for light in coordinator.data["lights"])
+
+        coordinator._handle_ws_values_changed("light_1", {"IsOn": False})
+        assert coordinator.get_entity_data("lights", "light_1")["is_on"] is False

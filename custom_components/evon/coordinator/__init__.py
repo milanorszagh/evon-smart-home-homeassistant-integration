@@ -22,7 +22,14 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from ..api import EvonApi, EvonApiError, EvonAuthError, EvonRateLimitError, validate_instance_id
+from ..api import (
+    EvonApi,
+    EvonApiError,
+    EvonAuthError,
+    EvonConnectionError,
+    EvonRateLimitError,
+    validate_instance_id,
+)
 from ..const import (
     CONF_WEATHER_HOME_CONNECT_ID,
     CONF_WEATHER_STATION_ID,
@@ -267,23 +274,42 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             instance_ids_to_fetch = select_instances_for_detail_fetch(instances)
             detail_semaphore = asyncio.Semaphore(POLL_DETAIL_MAX_IN_FLIGHT)
 
+            auth_errors: list[EvonAuthError] = []
+
             async def _safe_get_instance(iid: str) -> tuple[str, dict[str, Any] | None]:
                 async with detail_semaphore:
                     try:
                         return iid, await self.api.get_instance(iid)
+                    except EvonAuthError as err:
+                        # Not a per-instance miss: re-raised after the gather so
+                        # it reaches reauth (or the rate-limit cache path).
+                        auth_errors.append(err)
+                        return iid, None
                     except EvonApiError as err:
                         _LOGGER.warning("Failed to fetch instance %s: %s", iid, err)
                         return iid, None
 
             results = await asyncio.gather(*[_safe_get_instance(iid) for iid in instance_ids_to_fetch])
             self.last_poll_instances_fetched = len(instance_ids_to_fetch)
+            # A credential failure wins over a rate limit (which is transient).
+            for auth_err in auth_errors:
+                if not isinstance(auth_err, EvonRateLimitError):
+                    raise auth_err
+            if auth_errors:
+                raise auth_errors[0]
             instance_details: dict[str, dict[str, Any]] = {
                 iid: details for iid, details in results if details is not None
             }
+            failed_ids = {iid for iid, details in results if details is None}
+            if failed_ids and not instance_details:
+                # Every detail GET failed (overloaded controller): a failed poll,
+                # not a success with empty entity lists that would overwrite the
+                # cached data and clear the failure counter.
+                raise EvonConnectionError(f"All {len(failed_ids)} instance detail requests failed")
             # Record whether any instance was dropped by a transient fetch error.
             # Setup uses this to avoid removing entities that are only transiently
             # missing (see _async_cleanup_stale_entities).
-            self._last_poll_had_partial_failures = any(details is None for _, details in results)
+            self._last_poll_had_partial_failures = bool(failed_ids)
 
             # Weather stations live on a shared controller, read via the Home
             # Connect proxy (poll-only; not in the apartment instance list). Read
@@ -376,6 +402,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # The weather timer may have stored newer station data during the
             # awaits above; use the latest so this poll does not overwrite it.
             result[ENTITY_TYPE_WEATHER] = self._weather_stations or []
+            self._carry_over_failed_instances(result, failed_ids)
             self._record_poll_corrections(result, poll_start_time)
             self._merge_ws_updates_into_poll_result(result, poll_start_time)
 
@@ -694,6 +721,24 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if entity and "id" in entity:
                         index[(entity_type, entity["id"])] = entity
         self._data_index = index
+
+    def _carry_over_failed_instances(self, result: dict[str, Any], failed_ids: set[str]) -> None:
+        """Keep the previous entity dict for instances whose detail GET failed.
+
+        The processors skip an instance without details, so without this one
+        transient error made the entity ``unknown`` until the next poll and its
+        WS events were dropped as "unknown instance" in the meantime.
+        """
+        if not failed_ids:
+            return
+        for (entity_type, instance_id), previous in self._data_index.items():
+            if instance_id not in failed_ids:
+                continue
+            entities = result.get(entity_type)
+            if not isinstance(entities, list) or any(e.get("id") == instance_id for e in entities):
+                continue
+            entities.append(previous)
+            _LOGGER.debug("Kept previous data for %s/%s after a failed fetch", entity_type, instance_id)
 
     def _merge_ws_updates_into_poll_result(self, result: dict[str, Any], poll_start_time: float) -> None:
         """Preserve WS updates that arrived during the in-flight poll.
