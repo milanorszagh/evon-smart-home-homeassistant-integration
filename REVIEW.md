@@ -13,6 +13,7 @@ The request said "branch from the default branch" (`main`). The branch was cut f
   `pytest-homeassistant-custom-component` (officially broken since 2026-11-03) to
   `pytest-homeassistant`. Reviewing `main` would review a test harness that no longer
   installs against current HA, and fixes made on `main` would conflict with the release PR.
+- Since the branch was cut, `main` gained Renovate dependency PRs #38–#42 (codeql-action, ruff 0.17.4, typescript-eslint, npm deps); merge or rebase before opening a PR.
 - If the review must land on `main` without 1.25.0, rebase this branch with `--onto main`
   after #37 merges (or cherry-pick the fix commits).
 
@@ -172,3 +173,5 @@ NET-4, NET-5 and MCP-1 and can be dropped individually.
 ## Progress log
 
 - 2026-11-15 — branch created, baseline recorded.
+- 2026-11-15 — Phase 1: 10 parallel audit agents (9 read-only areas + mutation spot-check in an isolated worktree). Reports in `review/`. Committed a85cba4.
+- 2026-11-15 — Phase 2 started: 7 fix agents, each in its own git worktree on branch `review/fix-<area>` (network, coordinator, control, media, setup, mcp, i18n) with disjoint file ownership; commits are cherry-picked onto `review/full-audit` in severity order. Docs are updated by the main agent after the code fixes land. Shared rules: scratchpad `fix_brief.md` (regression test must fail before the fix; no test weakening; Needs-decision items untouched).
