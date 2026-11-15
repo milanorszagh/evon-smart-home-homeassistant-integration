@@ -31,6 +31,16 @@ from .coordinator import EvonDataUpdateCoordinator
 _LOGGER = logging.getLogger(__name__)
 
 
+def _evon_to_ha_brightness(evon_brightness: float) -> int:
+    """Convert an Evon brightness (0-100 %) to Home Assistant's 0-255 scale."""
+    return round(evon_brightness * 255 / 100)
+
+
+def _ha_to_evon_brightness(ha_brightness: float) -> int:
+    """Convert an HA brightness (0-255) to Evon %, clamped to 1-100 (HA 1 must not become 0 %)."""
+    return max(1, min(100, round(ha_brightness * 100 / 255)))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -154,7 +164,7 @@ class EvonLight(EvonEntity, LightEntity):
         if data:
             # Evon uses 0-100, Home Assistant uses 0-255
             evon_brightness = data.get("brightness", 0)
-            return round(evon_brightness * 255 / 100)
+            return _evon_to_ha_brightness(evon_brightness)
         return None
 
     @property
@@ -261,7 +271,7 @@ class EvonLight(EvonEntity, LightEntity):
             # Handle brightness change
             if ATTR_BRIGHTNESS in kwargs and (self._is_dimmable or self._supports_color_temp):
                 # Convert from Home Assistant 0-255 to Evon 0-100 and clamp to valid range
-                brightness = max(1, min(100, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255)))
+                brightness = _ha_to_evon_brightness(kwargs[ATTR_BRIGHTNESS])
                 await self._api.set_light_brightness(self._instance_id, brightness)
             elif ATTR_COLOR_TEMP_KELVIN not in kwargs:
                 # Only turn on if no brightness or color temp change
@@ -287,7 +297,7 @@ class EvonLight(EvonEntity, LightEntity):
             reported = data.get("brightness")
             if not isinstance(reported, int | float):
                 return False
-            target = max(1, min(100, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255)))
+            target = _ha_to_evon_brightness(kwargs[ATTR_BRIGHTNESS])
             return round(reported) == target
         return True
 
@@ -333,7 +343,7 @@ class EvonLight(EvonEntity, LightEntity):
             ):
                 evon_brightness = data.get("brightness", 0)
                 if evon_brightness > 0:
-                    self._last_brightness = int(evon_brightness * 255 / 100)
+                    self._last_brightness = _evon_to_ha_brightness(evon_brightness)
 
             if self._optimistic_is_on is not None:
                 actual_is_on = data.get("is_on", False)
@@ -344,7 +354,7 @@ class EvonLight(EvonEntity, LightEntity):
 
             if self._optimistic_brightness is not None:
                 evon_brightness = data.get("brightness", 0)
-                actual_brightness = int(evon_brightness * 255 / 100)
+                actual_brightness = _evon_to_ha_brightness(evon_brightness)
                 if abs(actual_brightness - self._optimistic_brightness) <= OPTIMISTIC_STATE_TOLERANCE:
                     self._optimistic_brightness = None
                 else:
