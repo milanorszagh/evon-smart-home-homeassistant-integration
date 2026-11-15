@@ -213,31 +213,95 @@ class TestDeviceTriggerIntegration:
 
 
 @requires_ha_test_framework
-class TestDoorbellEventFiring:
-    """Test doorbell event firing from coordinator."""
+class TestAttachTrigger:
+    """async_attach_trigger through real automations (TQ-SETUP-8)."""
 
-    @pytest.mark.asyncio
-    async def test_doorbell_event_structure(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Test that doorbell events have correct structure when fired."""
+    @pytest.fixture
+    async def loaded(self, hass, mock_config_entry_v2, mock_evon_api_class):
         mock_config_entry_v2.add_to_hass(hass)
         await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
         await hass.async_block_till_done()
+        return mock_config_entry_v2
 
-        # Collect fired events
-        events = []
+    @staticmethod
+    async def _setup_automation(hass, device_id, trigger_type):
+        from homeassistant.setup import async_setup_component
+        from pytest_homeassistant.common import async_mock_service
 
-        def event_listener(event):
-            events.append(event)
-
-        hass.bus.async_listen("evon_doorbell", event_listener)
-
-        # Fire a test doorbell event
-        hass.bus.async_fire(
-            "evon_doorbell",
-            {"device_id": "test_intercom_1", "name": "Front Door"},
+        calls = async_mock_service(hass, "test", "automation")
+        assert await async_setup_component(
+            hass,
+            "automation",
+            {
+                "automation": [
+                    {
+                        "trigger": {
+                            "platform": "device",
+                            "domain": "evon",
+                            "device_id": device_id,
+                            "type": trigger_type,
+                        },
+                        "action": {"service": "test.automation", "data": {"type": trigger_type}},
+                    }
+                ]
+            },
         )
         await hass.async_block_till_done()
+        return calls
 
-        assert len(events) == 1
-        assert events[0].data["device_id"] == "test_intercom_1"
-        assert events[0].data["name"] == "Front Door"
+    @staticmethod
+    def _device_id(hass, entry, instance_id):
+        from homeassistant.helpers import device_registry as dr
+
+        device = dr.async_get(hass).async_get_device_by_identifier(("evon", instance_id), entry.entry_id)
+        assert device is not None
+        return device.id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("trigger_type", "press_type"),
+        [
+            (TRIGGER_TYPE_BUTTON_SINGLE, "single_press"),
+            (TRIGGER_TYPE_BUTTON_DOUBLE, "double_press"),
+            (TRIGGER_TYPE_BUTTON_LONG, "long_press"),
+        ],
+    )
+    async def test_button_trigger_fires_only_for_its_press_type(self, hass, loaded, trigger_type, press_type):
+        calls = await self._setup_automation(hass, self._device_id(hass, loaded, "switch_1"), trigger_type)
+        coordinator = hass.data["evon"][loaded.entry_id]["coordinator"]
+        entity_data = {"name": "Hallway Button"}
+
+        for other in {"single_press", "double_press", "long_press"} - {press_type}:
+            coordinator._fire_button_event("switch_1", entity_data, other)
+        await hass.async_block_till_done()
+        assert calls == []
+
+        coordinator._fire_button_event("switch_1", entity_data, press_type)
+        await hass.async_block_till_done()
+        assert len(calls) == 1
+        assert calls[0].data["type"] == trigger_type
+
+    @pytest.mark.asyncio
+    async def test_button_trigger_ignores_other_buttons(self, hass, loaded):
+        calls = await self._setup_automation(
+            hass, self._device_id(hass, loaded, "switch_1"), TRIGGER_TYPE_BUTTON_SINGLE
+        )
+        coordinator = hass.data["evon"][loaded.entry_id]["coordinator"]
+
+        coordinator._fire_button_event("other_button", {"name": "Other"}, "single_press")
+        await hass.async_block_till_done()
+
+        assert calls == []
+
+    @pytest.mark.asyncio
+    async def test_doorbell_trigger(self, hass, loaded):
+        calls = await self._setup_automation(hass, self._device_id(hass, loaded, "intercom_1"), TRIGGER_TYPE_DOORBELL)
+
+        # The coordinator fires this event when the intercom's DoorBellTriggered goes True
+        hass.bus.async_fire("evon_doorbell", {"device_id": "other_intercom", "name": "Back Door"})
+        await hass.async_block_till_done()
+        assert calls == []
+
+        hass.bus.async_fire("evon_doorbell", {"device_id": "intercom_1", "name": "Main Intercom"})
+        await hass.async_block_till_done()
+        assert len(calls) == 1
