@@ -27,6 +27,9 @@ def make_ws_coordinator():
     obj._button_double_click_delay = 0.8
     obj.hass = MagicMock()
     obj.config_entry = MagicMock()
+    # A plain mock: the spec'd one is an AsyncMock whose coroutine the mocked
+    # task factory would never await.
+    obj.async_request_refresh = MagicMock()
     obj._maybe_import_energy_statistics = MagicMock()
     for name in (
         "_handle_ws_values_changed",
