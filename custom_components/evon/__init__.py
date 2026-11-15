@@ -783,6 +783,13 @@ def _extract_instance_id_from_unique_id(unique_id: str, entry_id: str) -> str | 
     if unique_id in special_prefixes or unique_id.startswith(special_prefixes):
         return None
 
+    # Weather entities belong to a station on the shared controller (read through
+    # the Home Connect proxy), never to an instance of this controller, so they can
+    # not be judged stale here. Without this, a dotted station ID would reach the
+    # air-quality fallback below and the entity would be removed.
+    if unique_id.startswith("evon_weather_"):
+        return None
+
     # Known type prefixes - order matters (longer prefixes first to avoid partial matches)
     type_prefixes = [
         "evon_energy_this_month_",

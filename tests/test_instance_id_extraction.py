@@ -229,3 +229,16 @@ class TestEdgeCases:
         assert (
             _extract_instance_id_from_unique_id("evon_switch_SC1_M01.Switch_Relay", ENTRY_ID) == "SC1_M01.Switch_Relay"
         )
+
+
+class TestWeatherStationEntities:
+    """Weather entities belong to a station on the shared controller, not to an
+    instance of this controller, so stale cleanup must never derive an instance ID
+    from them (SETUP-18). With a dotted station ID the air-quality fallback used to
+    return a fragment, and the entity would have been removed as stale."""
+
+    def test_weather_entity_is_skipped(self):
+        assert _extract_instance_id_from_unique_id("evon_weather_WeatherStation1525_temperature", ENTRY_ID) is None
+
+    def test_weather_entity_with_dotted_station_id_is_skipped(self):
+        assert _extract_instance_id_from_unique_id("evon_weather_Shared.WeatherStation1_wind_speed", ENTRY_ID) is None
