@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# After a press-down that cancelled a pending click decision: if no release arrives
+# within this time, the release was lost (see handle_event).
+STALE_PRESS_TIMEOUT = 10.0
+
 
 class ButtonPressCallback(Protocol):
     """Protocol for the callback invoked when a press type is determined."""
@@ -125,6 +129,16 @@ class ButtonPressDetector:
             if state.get("pending_timer") is not None:
                 state["pending_timer"].cancel()
                 state["pending_timer"] = None
+            if state["release_count"] > 0:
+                # Fallback in case the controller drops this press's release:
+                # report the pending click(s) and clear the stale press then,
+                # instead of letting them leak into a much later press. Far
+                # longer than any real hold, so a long press is never cut short.
+                state["pending_timer"] = self._schedule_timer(
+                    STALE_PRESS_TIMEOUT,
+                    self._handle_timeout,
+                    instance_id,
+                )
             state["press_start"] = now
         else:
             # Button released — determine press type
@@ -164,8 +178,15 @@ class ButtonPressDetector:
                 if state.get("pending_timer") is not None:
                     state["pending_timer"].cancel()
                     state["pending_timer"] = None
+                pending_clicks = state["release_count"]
                 state["release_count"] = 0
                 state["long_release_at"] = now
+                # Click(s) right before the hold are their own gesture: report
+                # them first instead of letting the long press swallow them.
+                if pending_clicks >= 2:
+                    self._on_press(instance_id, entity_data, "double_press")
+                elif pending_clicks == 1:
+                    self._on_press(instance_id, entity_data, "single_press")
                 self._on_press(instance_id, entity_data, "long_press")
             else:
                 # Short press — increment count, schedule delayed check
@@ -199,6 +220,9 @@ class ButtonPressDetector:
         release_count = state.get("release_count", 0)
         state["release_count"] = 0
         state["pending_timer"] = None
+        # Only the stale-press fallback can fire while a press is open (any other
+        # timer is cancelled by the press-down): its release was lost.
+        state["press_start"] = None
 
         if release_count >= 2:  # 3+ clicks also treated as double press
             self._on_press(instance_id, entity_data, "double_press")

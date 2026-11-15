@@ -725,6 +725,23 @@ class TestButtonPressRealTimers:
         fired, _, _ = self._run([(0.0, True), (0.2, False), (0.7, True), (1.3, False)])
         assert fired == [(2.1, "double_press")]
 
+    def test_click_then_long_hold_reports_the_click_and_the_long_press(self):
+        """A click followed within the window by a long hold is two gestures: the
+        click must not be swallowed by the long press (REVIEW-D2; behaviour before
+        COORD-4 was single, then long)."""
+        fired, _, _ = self._run([(0.0, True), (0.2, False), (0.5, True), (2.5, False)])
+        assert [press for _, press in fired] == ["single_press", "long_press"]
+
+    def test_lost_release_does_not_turn_a_later_press_into_a_double(self):
+        """If the controller drops the release of the second press-down, the pending
+        click is reported by a stale-press fallback and the leftover state is
+        cleared, so a much later ordinary press is a single press (REVIEW-D2)."""
+        fired, _, _ = self._run(
+            [(0.0, True), (0.2, False), (0.5, True), (30.0, True), (30.2, False)],
+            until=40.0,
+        )
+        assert [press for _, press in fired] == ["single_press", "single_press"]
+
     def test_duplicate_release_after_long_press_is_ignored(self):
         """COORD-5: a repeated IsOn=False right after a long press is not a click."""
         fired, _, _ = self._run([(0.0, True), (2.0, False), (2.1, False)])
