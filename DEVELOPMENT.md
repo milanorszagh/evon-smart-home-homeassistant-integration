@@ -722,7 +722,7 @@ The integration supports WebSocket-based control for faster response times. WS-n
 | `SetValueFreezeProtection` | Protection temperature |
 | `ModeSaved` | Current preset (values differ by season) |
 | `CoolingMode` | Whether in cooling mode |
-| `IsOn` | Valve output: the controller is heating/cooling right now (it switches this itself, by hysteresis around the target) — drives `hvac_action`, not `hvac_mode` |
+| `IsOn` | Whether actively heating/cooling |
 
 **ModeSaved values by Season Mode:**
 
