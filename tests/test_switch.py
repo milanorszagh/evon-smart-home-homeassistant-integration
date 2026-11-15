@@ -702,3 +702,54 @@ class TestCameraRecordingSwitch:
 
         with pytest.raises(HomeAssistantError, match="Camera entity not found"):
             await getattr(switch, method)()
+
+
+class TestRadiatorTurnOffErrorRechecks:
+    """A failed radiator toggle may still have run on the controller.
+
+    With NET-6 the API raises EvonApiError when the WS frame was sent but not
+    confirmed (instead of re-sending the toggle over HTTP). The rollback then shows
+    the last reported state ("on"), so the real state must be re-read.
+    """
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_rolls_back_and_schedules_recheck(self):
+        from custom_components.evon.api import EvonApiError
+        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        radiator._api.turn_off_bathroom_radiator.side_effect = EvonApiError("not confirmed")
+
+        with (
+            patch("custom_components.evon.base_entity.async_call_later") as mock_schedule,
+            pytest.raises(EvonApiError),
+        ):
+            await radiator.async_turn_off()
+
+        assert radiator._optimistic_is_on is None
+        assert radiator._optimistic_state_set_at is None
+        assert radiator.is_on is True
+        mock_schedule.assert_called_once()
+        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == radiator._do_post_command_recheck
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_after_ws_event_skips_recheck(self):
+        """A WS event during the failed command already re-read the state."""
+        from custom_components.evon.api import EvonApiError
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+
+        async def _ws_event_then_fail(_instance_id):
+            radiator.coordinator.get_ws_update_timestamp.return_value = 99.0
+            raise EvonApiError("not confirmed")
+
+        radiator._api.turn_off_bathroom_radiator.side_effect = _ws_event_then_fail
+
+        with (
+            patch("custom_components.evon.base_entity.async_call_later") as mock_schedule,
+            pytest.raises(EvonApiError),
+        ):
+            await radiator.async_turn_off()
+
+        mock_schedule.assert_not_called()

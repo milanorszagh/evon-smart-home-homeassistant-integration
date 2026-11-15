@@ -363,6 +363,10 @@ class EvonBathroomRadiatorSwitch(EvonEntity, SwitchEntity):
             await self._api.turn_off_bathroom_radiator(self._instance_id)
         except EvonApiError:
             self._rollback_optimistic_state()
+            # The toggle may have run anyway: the API raises (instead of re-sending
+            # over HTTP) when the WS frame left but was not confirmed. Re-read the
+            # real state rather than trusting the rolled-back "on".
+            self._schedule_post_command_recheck(recheck_snapshot)
             raise
         self._schedule_post_command_recheck(recheck_snapshot)
 
