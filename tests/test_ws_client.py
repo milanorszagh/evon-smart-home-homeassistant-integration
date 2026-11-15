@@ -2273,10 +2273,11 @@ class TestStaleRequestCleanup:
 
         client._cleanup_stale_requests()
 
-        # Stale request should be removed
+        # Stale request should be removed and failed
         assert 1 not in client._pending_requests
         assert 1 not in client._pending_request_times
         assert future_stale.done()
+        assert future_stale.exception() is not None
 
         # Fresh request should remain
         assert 2 in client._pending_requests
@@ -2295,10 +2296,13 @@ class TestStaleRequestCleanup:
         client._cleanup_stale_requests()
         assert len(client._pending_requests) == 0
 
-    async def test_cleanup_stale_requests_cancels_future(self):
-        """Test that cleaned up stale requests have their future cancelled."""
+    async def test_cleanup_stale_requests_fails_future_with_timeout(self):
+        """NET-2: a stale request is failed with EvonWsTimeoutError, not cancelled — a
+        cancel surfaces as CancelledError in the awaiting task, which `except Exception`
+        handlers (e.g. _do_subscribe) do not catch, killing the caller silently."""
         import time
 
+        from custom_components.evon.api import EvonWsTimeoutError
         from custom_components.evon.const import WS_DEFAULT_REQUEST_TIMEOUT
 
         client = EvonWsClient(
@@ -2317,7 +2321,57 @@ class TestStaleRequestCleanup:
         client._cleanup_stale_requests()
 
         assert future.done()
-        assert future.cancelled()
+        assert not future.cancelled()
+        assert isinstance(future.exception(), EvonWsTimeoutError)
+
+    @pytest.mark.asyncio
+    async def test_slow_subscribe_survives_frames_and_stale_cleanup(self):
+        """NET-2: a RegisterValuesChanged request may wait WS_SUBSCRIBE_REQUEST_TIMEOUT
+        (30 s). The stale cleanup that runs after every received frame must use that
+        request's own timeout, not 2 x the default (20 s), or it kills the subscribe."""
+        from custom_components.evon import ws_client as ws_mod
+        from custom_components.evon.const import WS_SUBSCRIBE_REQUEST_TIMEOUT
+
+        client, sock = _connected_client()
+        now = [1000.0]
+        with patch.object(ws_mod.time, "monotonic", side_effect=lambda: now[0]):
+            task = asyncio.create_task(client._do_subscribe([{"Instanceid": "L1", "Properties": ["IsOn"]}]))
+            await asyncio.sleep(0)
+            assert len(client._pending_requests) == 1
+            # 25 s later a frame arrives (an event for another instance) -> cleanup runs.
+            now[0] += WS_SUBSCRIBE_REQUEST_TIMEOUT - 5
+            client._cleanup_stale_requests()
+            assert len(client._pending_requests) == 1
+            seq = next(iter(client._pending_requests))
+            _reply(client, seq, None)
+            assert await task is True
+
+    @pytest.mark.asyncio
+    async def test_resubscribe_retries_when_cleanup_fails_a_subscribe(self):
+        """NET-2: even when the cleanup does fail a subscribe, _resubscribe must see an
+        ordinary failure and retry, not die with CancelledError."""
+        from custom_components.evon import ws_client as ws_mod
+
+        client, _sock = _connected_client()
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        now = [1000.0]
+        with (
+            patch.object(ws_mod.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(ws_mod, "WS_RESUBSCRIBE_RETRY_DELAY", 0),
+        ):
+            task = asyncio.create_task(client._resubscribe())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert len(client._pending_requests) == 1
+            now[0] += 1000  # way past any timeout
+            client._cleanup_stale_requests()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # retried: a new request is pending; answer it
+            assert len(client._pending_requests) == 1
+            _reply(client, next(iter(client._pending_requests)), None)
+            await asyncio.wait_for(task, 1)
+        assert not task.cancelled()
 
     async def test_pending_request_times_tracked_in_callback(self):
         """Test that _pending_request_times is cleaned up when callback arrives."""
