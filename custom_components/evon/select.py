@@ -190,12 +190,15 @@ class EvonHomeStateSelect(EvonEntity, SelectEntity):
             self._set_optimistic_timestamp()
             self.async_write_ha_state()
 
+            # The snapshot is the device-reported active state: re-selecting it is
+            # a no-op that produces no WS event (see _schedule_post_command_recheck).
+            device_reported_target = recheck_snapshot == self._option_to_id[option]
             try:
                 await self._api.activate_home_state(self._option_to_id[option])
             except EvonApiError:
                 self._rollback_optimistic_state()
                 raise
-            self._schedule_post_command_recheck(recheck_snapshot)
+            self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
         else:
             _LOGGER.warning("Ignoring invalid option %r for %s", option, self.entity_id)
 
@@ -309,12 +312,14 @@ class EvonSeasonModeSelect(EvonEntity, SelectEntity):
             self.async_write_ha_state()
 
             is_cooling = option == SEASON_MODE_COOLING
+            # The snapshot is the device-reported season (see the home-state select).
+            device_reported_target = recheck_snapshot == option
             try:
                 await self._api.set_season_mode(is_cooling)
             except EvonApiError:
                 self._rollback_optimistic_state()
                 raise
-            self._schedule_post_command_recheck(recheck_snapshot)
+            self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
         else:
             _LOGGER.warning("Ignoring invalid option %r for %s", option, self.entity_id)
 

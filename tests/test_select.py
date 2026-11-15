@@ -196,6 +196,7 @@ class TestSelectPostCommandRecheck:
 
         coordinator = MagicMock()
         coordinator.async_request_refresh = AsyncMock()
+        coordinator.ws_connected = True
         coordinator.get_home_states = MagicMock(
             return_value=[
                 {"id": "HomeStateAtHome"},
@@ -222,6 +223,7 @@ class TestSelectPostCommandRecheck:
 
         coordinator = MagicMock()
         coordinator.async_request_refresh = AsyncMock()
+        coordinator.ws_connected = True
         coordinator.get_season_mode = MagicMock(return_value=False)
 
         entry = mock_config_entry_v2
@@ -296,3 +298,33 @@ class TestSelectPostCommandRecheck:
         assert entity._optimistic_option is None
         assert entity._optimistic_state_set_at is None
         assert entity.current_option == "heating"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("ws_connected", "expect_recheck"), [(True, False), (False, True)])
+    async def test_home_state_already_active_skips_recheck_only_with_ws(
+        self, home_state_entity, ws_connected, expect_recheck
+    ):
+        """Selecting the already-active home state still sends Activate, but with a
+        connected WebSocket no recheck is armed: a no-op produces no WS event (CTRL-17)."""
+        entity = home_state_entity
+        entity.coordinator.ws_connected = ws_connected
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await entity.async_select_option("at_home")
+
+        entity._api.activate_home_state.assert_awaited_once_with("HomeStateAtHome")
+        assert mock_schedule.called is expect_recheck
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("ws_connected", "expect_recheck"), [(True, False), (False, True)])
+    async def test_season_mode_already_active_skips_recheck_only_with_ws(
+        self, season_mode_entity, ws_connected, expect_recheck
+    ):
+        entity = season_mode_entity
+        entity.coordinator.ws_connected = ws_connected
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await entity.async_select_option("heating")
+
+        entity._api.set_season_mode.assert_awaited_once_with(False)
+        assert mock_schedule.called is expect_recheck
