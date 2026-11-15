@@ -317,6 +317,9 @@ class TestAutoStop:
         assert path.name.startswith("Test_Camera_")
         assert events[0]["frames"] >= 1
         assert recorder.last_recording_path == str(path)
+        # MEDIA-17: the camera state (recording: false, new list) is written at once.
+        recorder._camera.async_write_ha_state.assert_called()
+        assert recorder.get_recent_recordings()[0]["filename"] == path.name
 
     @pytest.mark.asyncio
     async def test_no_event_when_encoding_fails(self, recorder, mock_hass, tmp_path):

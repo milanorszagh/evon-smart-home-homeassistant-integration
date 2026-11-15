@@ -90,6 +90,7 @@ class EvonCamera(EvonEntity, Camera):
         # show the age of the displayed picture (a real liveness indicator).
         self._image_captured_at: Any = None
         self._recorder = EvonCameraRecorder(coordinator.hass, self)
+        self._recordings_refresh_task: asyncio.Task[None] | None = None
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -101,12 +102,35 @@ class EvonCamera(EvonEntity, Camera):
                 self._tracked_image_path = new_path
                 self._image_captured_at = dt_util.utcnow()
                 self._image_event.set()
-        # Refresh recordings cache asynchronously (non-blocking)
-        self.hass.async_create_task(
-            self._recorder.async_refresh_recordings_cache(),
+        self._schedule_recordings_refresh()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _schedule_recordings_refresh(self) -> None:
+        """Rescan the recordings folder in the background when the cache is due.
+
+        Checked synchronously so a coordinator update (every WS event of any
+        device) does not create a task per camera that returns at once (MEDIA-15),
+        and at most one refresh runs at a time.
+        """
+        if self._recordings_refresh_task is not None and not self._recordings_refresh_task.done():
+            return
+        if not self._recorder.recordings_cache_needs_refresh():
+            return
+        self._recordings_refresh_task = self.hass.async_create_task(
+            self._async_refresh_recordings_and_write(),
             name="evon_refresh_recordings",
         )
-        super()._handle_coordinator_update()
+
+    async def _async_refresh_recordings_and_write(self) -> None:
+        """Refresh the recordings cache, then write it (MEDIA-3).
+
+        Without the write, the refreshed list only reached the state with the
+        NEXT coordinator update.
+        """
+        await self._recorder.async_refresh_recordings_cache()
+        if self.hass is not None:
+            self.async_write_ha_state()
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -276,6 +300,8 @@ class EvonCamera(EvonEntity, Camera):
         """Register camera in shared registry for cross-platform lookup."""
         await super().async_added_to_hass()
         self.hass.data[DOMAIN][self._entry.entry_id].setdefault("cameras", {})[self._instance_id] = self
+        # List existing recordings right away instead of after the first coordinator update.
+        self._schedule_recordings_refresh()
 
     async def async_will_remove_from_hass(self) -> None:
         """Clean up recorder and unregister from shared registry."""

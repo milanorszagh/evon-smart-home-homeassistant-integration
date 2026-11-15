@@ -148,7 +148,10 @@ class TestFinalizeRecording:
 
     @pytest.mark.asyncio
     async def test_finalize_invalidates_recordings_cache(self, recorder, mock_hass, tmp_path):
-        """Test finalize sets recordings cache to None."""
+        """Finalize forces the next refresh but keeps the old list visible (MEDIA-3).
+
+        Dropping the list made the card show "No recordings yet" right after a stop.
+        """
         from custom_components.evon.camera_recorder import RecordingState
 
         mock_hass.config.path = MagicMock(side_effect=lambda *args: str(tmp_path / "/".join(args)))
@@ -161,7 +164,8 @@ class TestFinalizeRecording:
         with patch.object(recorder, "_encode_mp4"):
             await recorder._finalize_recording()
 
-        assert recorder._recordings_cache is None
+        assert recorder.get_recent_recordings() == [{"filename": "old.mp4"}]
+        assert recorder.recordings_cache_needs_refresh()
 
 
 class TestEncodeMp4:

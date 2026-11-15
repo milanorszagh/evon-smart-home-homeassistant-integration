@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -267,6 +268,123 @@ class TestEvonCameraTurnOnOff:
         cam._is_streaming = True
         await cam.async_turn_off()
         assert cam.is_streaming is False
+
+
+def _recording_camera(tmp_path):
+    """A camera whose real recorder writes into tmp_path (encoder stubbed)."""
+    from custom_components.evon.camera_recorder import RecordingState
+
+    coord = _make_coordinator(cam_data=[SAMPLE_CAM])
+    coord.hass.config.media_dirs = {"local": str(tmp_path)}
+
+    async def _executor(fn, *args):
+        return fn(*args)
+
+    coord.hass.async_add_executor_job = AsyncMock(side_effect=_executor)
+    cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
+    cam.hass = MagicMock()
+    cam.entity_id = "camera.intercom_camera"
+    written: list[dict] = []
+    cam.async_write_ha_state = MagicMock(side_effect=lambda: written.append(dict(cam.extra_state_attributes)))
+
+    rec_dir = tmp_path / "evon_recordings"
+    rec_dir.mkdir()
+    (rec_dir / "camera_20200101_000000.mp4").write_bytes(b"old")
+
+    recorder = cam.recorder
+    recorder._recordings_cache = recorder._scan_recordings()
+    recorder._state = RecordingState.RECORDING
+    recorder._recording_start = datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC)
+    recorder._frames.append((b"jpeg", datetime(2026, 11, 15, 12, 0, 1, tzinfo=UTC)))
+    return cam, written
+
+
+def _fake_encode(mp4_path):
+    mp4_path.write_bytes(b"new mp4")
+
+
+@requires_ha_test_framework
+class TestEvonCameraStopRecording:
+    """async_stop_recording / removal while recording."""
+
+    @pytest.mark.asyncio
+    async def test_recent_recordings_list_the_new_file_right_after_stop(self, tmp_path):
+        """Regression (MEDIA-3): the state written by the stop showed recent_recordings: []."""
+        cam, written = _recording_camera(tmp_path)
+
+        with patch.object(cam.recorder, "_encode_mp4", side_effect=_fake_encode):
+            path = await cam.async_stop_recording()
+
+        assert path is not None
+        assert path.endswith("camera_20261115_120000.mp4")
+        assert written, "stop must write the state"
+        names = [r["filename"] for r in written[-1]["recent_recordings"]]
+        assert names[0] == "camera_20261115_120000.mp4"
+        assert "camera_20200101_000000.mp4" in names
+        assert all(w["recent_recordings"] for w in written)
+        cam.hass.bus.async_fire.assert_called_once_with(
+            "evon_recording_finished", {"entity_id": "camera.intercom_camera", "path": path}
+        )
+
+    @pytest.mark.asyncio
+    async def test_stop_without_recording_fires_nothing(self, tmp_path):
+        cam, _ = _recording_camera(tmp_path)
+        cam.recorder._frames.clear()
+
+        assert await cam.async_stop_recording() is None
+        cam.hass.bus.async_fire.assert_not_called()
+
+
+@requires_ha_test_framework
+class TestEvonCameraRecordingsRefresh:
+    """Coordinator updates refresh the recordings list only when it is due."""
+
+    def _camera(self):
+        coord = _make_coordinator(cam_data=[SAMPLE_CAM])
+        cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
+        cam.hass = MagicMock()
+        pending = MagicMock()
+        pending.done.return_value = False
+
+        def _create_task(coro, name=None):
+            coro.close()
+            return pending
+
+        cam.hass.async_create_task = MagicMock(side_effect=_create_task)
+        cam.async_write_ha_state = MagicMock()
+        return cam, pending
+
+    def test_no_task_while_the_cache_is_fresh(self):
+        """Regression (MEDIA-15): every update created a task per camera."""
+        cam, _ = self._camera()
+        cam.recorder._recordings_cache = []
+        cam.recorder._recordings_cache_time = __import__("time").monotonic()
+
+        cam._handle_coordinator_update()
+        cam._handle_coordinator_update()
+
+        cam.hass.async_create_task.assert_not_called()
+
+    def test_one_refresh_at_a_time(self):
+        cam, pending = self._camera()  # cache never loaded -> due
+
+        cam._handle_coordinator_update()
+        cam._handle_coordinator_update()
+        assert cam.hass.async_create_task.call_count == 1
+
+        pending.done.return_value = True
+        cam._handle_coordinator_update()
+        assert cam.hass.async_create_task.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_refresh_writes_the_new_list(self, tmp_path):
+        """The refreshed list is written at once, not with the next coordinator update."""
+        cam, written = _recording_camera(tmp_path)
+        cam.recorder._recordings_cache = None
+
+        await cam._async_refresh_recordings_and_write()
+
+        assert [r["filename"] for r in written[-1]["recent_recordings"]] == ["camera_20200101_000000.mp4"]
 
 
 # =============================================================================

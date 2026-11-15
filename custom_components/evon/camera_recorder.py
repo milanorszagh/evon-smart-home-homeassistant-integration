@@ -76,6 +76,9 @@ class EvonCameraRecorder:
         self._output_format: str = "mp4"
         self._recordings_cache: list[dict[str, str]] | None = None
         self._recordings_cache_time: float = 0.0
+        # Set when a recording was written: the next refresh rescans even inside
+        # the TTL, while the stale list stays visible until then (MEDIA-3).
+        self._recordings_cache_stale = False
         self._stop_requested = False
 
     @property
@@ -180,7 +183,9 @@ class EvonCameraRecorder:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
-        return await self._finalize_recording()
+        path = await self._finalize_recording()
+        await self._async_refresh_after_finalize()
+        return path
 
     async def _recording_loop(self) -> None:
         """Background task that captures frames."""
@@ -222,6 +227,10 @@ class EvonCameraRecorder:
             )
             frame_count = len(self._frames)
             path = await self._finalize_recording()
+            await self._async_refresh_after_finalize()
+            # Nobody else writes the camera state after an auto-stop (MEDIA-17).
+            if self._camera.hass is not None:
+                self._camera.async_write_ha_state()
             # Fire event for automations, like a manual stop does: only for a
             # recording that was actually written, and with ITS path (MEDIA-2).
             if path:
@@ -297,7 +306,7 @@ class EvonCameraRecorder:
         finally:
             self._frames.clear()
             self._state = RecordingState.IDLE
-            self._recordings_cache = None
+            self._recordings_cache_stale = True
 
     @staticmethod
     def _validate_paths(media_dir: Path, mp4_path: Path, frames_dir: Path | None) -> None:
@@ -411,14 +420,29 @@ class EvonCameraRecorder:
             return []
         return self._recordings_cache[:limit]
 
+    def recordings_cache_needs_refresh(self) -> bool:
+        """Return True if the recordings cache is missing, invalidated or past its TTL."""
+        return (
+            self._recordings_cache is None
+            or self._recordings_cache_stale
+            or time.monotonic() - self._recordings_cache_time >= _RECORDINGS_CACHE_TTL
+        )
+
     async def async_refresh_recordings_cache(self) -> None:
         """Refresh the recordings cache in executor (non-blocking)."""
-        now = time.monotonic()
-        if self._recordings_cache is not None and now - self._recordings_cache_time < _RECORDINGS_CACHE_TTL:
+        if not self.recordings_cache_needs_refresh():
             return
         results = await self._hass.async_add_executor_job(self._scan_recordings)
         self._recordings_cache = results
+        self._recordings_cache_stale = False
         self._recordings_cache_time = time.monotonic()
+
+    async def _async_refresh_after_finalize(self) -> None:
+        """Rescan right after a recording so the next state write lists it."""
+        try:
+            await self.async_refresh_recordings_cache()
+        except Exception:
+            _LOGGER.debug("Failed to refresh recordings list for %s", self._camera.entity_id, exc_info=True)
 
     def _scan_recordings(self) -> list[dict[str, str]]:
         """Scan filesystem for recordings (runs in executor)."""
