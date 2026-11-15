@@ -472,14 +472,11 @@ class EvonApi:
             EvonAuthError: If login fails and no token is available.
         """
         async with self._token_lock:
-            if not self._token or self._is_token_expired():
-                if self._is_token_expired() and self._token:
-                    _LOGGER.debug("Token expired, refreshing")
-                await self.login()
-            # login() always sets self._token or raises an exception
-            if self._token is None:
-                raise EvonAuthError("Failed to obtain authentication token")
-            return self._token
+            if self._token and not self._is_token_expired():
+                return self._token
+            if self._token:
+                _LOGGER.debug("Token expired, refreshing")
+            return await self.login()  # sets self._token or raises
 
     async def _request(
         self,
@@ -512,9 +509,12 @@ class EvonApi:
                 if response.status in (302, 401) and retry:
                     try:
                         async with self._token_lock:
-                            self._token = None
-                            self._token_timestamp = 0.0
-                            await self.login()
+                            # Only the first of several requests rejected with the same
+                            # token logs in again; the others reuse its new token.
+                            if self._token in (None, token):
+                                self._token = None
+                                self._token_timestamp = 0.0
+                                await self.login()
                     except EvonRateLimitError, EvonConnectionError:
                         # Transient: keep the type so callers retry later instead of
                         # raising ConfigEntryAuthFailed (a reauth dialog for an outage).
@@ -570,12 +570,16 @@ class EvonApi:
     async def get_instances(self) -> list[dict[str, Any]]:
         """Get all instances."""
         result = await self._request("GET", "/instances")
+        if not isinstance(result, dict):
+            raise EvonApiError(f"Unexpected /instances payload: {type(result).__name__}")
         return result.get("data", [])
 
     async def get_instance(self, instance_id: str) -> dict[str, Any]:
         """Get a specific instance."""
         _validate_instance_id(instance_id)
         result = await self._request("GET", f"/instances/{instance_id}")
+        if not isinstance(result, dict):
+            raise EvonApiError(f"Unexpected payload for {instance_id}: {type(result).__name__}")
         return result.get("data", {})
 
     async def get_via_home_connect(self, home_connect_id: str, path: str) -> Any:
