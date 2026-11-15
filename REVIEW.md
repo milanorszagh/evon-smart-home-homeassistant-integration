@@ -148,6 +148,177 @@ anything that changes **authorization** (admin-only services, door-opener access
 permissions) goes to "Needs decision". If that line is drawn wrong, the affected commits are
 NET-4, NET-5 and MCP-1 and can be dropped individually.
 
+## Phase 2 — what was fixed
+
+120 commits on top of the Phase 1 commit (a85cba4..HEAD), one finding (or one tightly
+coupled pair) per commit, each bug fix with a regression test that was run red before the
+fix (the agents and I verified this per commit; exceptions: pure refactors COORD-18/22/23,
+SETUP-12 dead-code removal, and doc commits). Fix commits by severity:
+
+**High** — `0bb0cd2` NET-1 door pulse never re-sent after a WS drop · `39c5fba` COORD-1
+reconnect keeps the instance cache (resubscribes) · `6687da7` COORD-3 statistics continue
+the stored sum · `4a81ee6` MCP-1 MCP re-login after `302 → /login` · `ee12616` **SETUP-NEW-1
+Evon device triggers never fired** (found while writing tests) · CTRL-1 → Needs decision.
+
+**Medium** — network: `e55a0a1` NET-6/8 send-once for radiator `Switch`, scene `Execute`,
+door pulse · `b229156` NET-2 · `1d6247b` NET-3 · `7536a12` NET-4/5 (+MUT-7) · `bb69a46`
+NET-10. Coordinator: `5bc72e8` COORD-12 · `43d8344` COORD-7/8 · `3215331` COORD-6 ·
+`2cc43d8` COORD-4/5 · `d40d910` / `f7b2492` COORD-16 · `9483a12` COORD-10 (short array).
+Setup: `2474a40` SETUP-1 · `30cd19e` SETUP-2 · `bcdb33d` SETUP-4 · `f080c4a` SETUP-5/6 ·
+`ba82f07` SETUP-7 · `2bdaabe` SETUP-8 · `0fb0ea7` NET-13 · `01d9eed` SETUP-10. Platforms:
+`7bb2314` CTRL-2 · `b3fc3f2` CTRL-3 · `722cc95` radiator recheck after a failed toggle ·
+`ea55dbd` CTRL-10 (climate) · `cd16ae5` CTRL-11 · `6ca1fe1` CTRL-9 · `fd1f44b` CTRL-12 ·
+`02d61f4` CTRL-6 · `8201b48` CTRL-8. Media: `6f33877` MEDIA-1 · `d3ef067` MEDIA-2 ·
+`c47219c` MEDIA-3 · `89d074f` MEDIA-4 · `186e0df` MEDIA-8/9 · `4482bac` MEDIA-NEW-1 ·
+`f2022a6` MEDIA-5 · `b10cf2b` MEDIA-13 · `505bcf4` card MEDIA-18/19/20. MCP: `20e50c8`
+MCP-3 · `fefa13f` MCP-2 · `74b9385` MCP-4 · `821ef7e` MCP-5 · `8461bff` MCP-16 +
+MCP-NEW-1 (WS radiator "off" turned an off radiator on) · `5587a78` MCP-14/15/18 ·
+`2aafc47` MCP-7.
+
+**Low** — `83155f7` NET-9/16/11 · `df4c0c9` NET-7/15/14 · `76f8d19` NET-17/18 · `4ce311f`
+COORD-13/14/15 · `74e0f9f` COORD-17 · `81faa57` COORD-18 · `fe06566` SETUP-18 · `c987067`
+SETUP-14 · MCP-6/8/9/10/11/12/13 (`b93900f` `1474c23` `0feb1eb` `9277a22` `7675bac`) ·
+`f83dc6c` REPO-1 · `47dc693` REPO-3 · hono advisory (REPO-4, lockfile) · i18n `32cedf6`
+`f3a5cda` `8ce306a` `9bb0205` `ce61f74` `431574c` `5aa589f` `1390680` `9559822` `20371a2`.
+
+**Independent review of the whole diff** (fresh agent, Phase 3; report in `review/final_review.md`) found four defects introduced
+by the fixes, all fixed with regression tests: `c8c9204` REVIEW-D1 (a 403 on one instance
+would have started reauth every poll — new `EvonForbiddenError`), `72c64c5` REVIEW-D2 (click
+before a long hold was swallowed; lost release leaked into later presses), `3d9d555`
+REVIEW-D3 (camera removed while a recording was STARTING), `20f7fe3` REVIEW-D4 (MCP
+re-logged in once per rejected in-flight request). It also flagged SETUP-9 as overriding a
+user's "no area" choice → reverted (`591e6b4`), moved to Needs decision.
+
+Docs: 13 commits (DOC-1…28 fixed; behaviour changes of every fix documented in AGENTS.md,
+DEVELOPMENT.md, README, `docs/ENERGY_STATISTICS.md`, `docs/WEBSOCKET_API.md`, CHANGELOG
+`[Unreleased]`). Note for the release: history that earlier imports already flattened to 0
+cannot be restored (stated in ENERGY_STATISTICS.md and CHANGELOG).
+
+Process notes, stated plainly: (1) `72c64c5` (REVIEW-D2) was committed with two detector
+tests failing, because my command chain piped pytest through `tail`; they were aligned in the
+next commit (`test(buttons): align two detector tests…`) — both had pinned the regressed
+behaviour. (2) The D3 commit broke a source-inspection test I had not run; fixed in the next
+commit. (3) I amended the message of the SETUP-9 revert commit right after creating it (local,
+never pushed); no other history was rewritten.
+
+## Tests added — what each group protects
+
+| Area | Main new tests | Protects |
+|---|---|---|
+| Door / send-once | `test_open_intercom_door_not_resent_when_ws_drops_while_waiting` (real `EvonWsClient` + `disconnect()`), `test_non_idempotent_command_not_resent_after_ws_timeout[radiator,scene]`, `test_door_opener_via_generic_call_method_is_not_resent` | Door released twice; radiator flipped twice; scene run twice |
+| WS client internals | `TestSendRequestBody`, real `_wait_for_connected` / `_handle_messages` paths, all WS `_login` branches, `TestReconnectAfterServerClose`, `test_slow_subscribe_survives_frames_and_stale_cleanup` | Frame format, sequence ids, timeouts, deaf-after-resubscribe, reconnect hot loop |
+| Login classification | `test_login_server_error_is_connection_error[429…504]`, `test_request_with_expired_token_and_login_timeout_is_connection_error`, `test_concurrent_401s_log_in_once` | Reauth dialog during outages; unavailable entities on slow login; login storms |
+| Statistics | `TestImportAcrossDays` (consecutive days, January/year wrap, DST, month-0 window), `TestImportFailureHandling` | Energy history flattening, invalid ids, retry storms |
+| Coordinator | `test_reconnect_resubscribes_and_keeps_grace_cache`, `TestPollDetailFailures` (incl. 403 miss), season preserved, `TestButtonWiring`, `TestButtonPressRealTimers` (fake scheduler that fires), real `_calculate_energy_today_and_month` and `_handle_ws_values_changed` (replacing ast/exec copies), repair issue at threshold, parametrized processor guards | Silent WS, data loss on partial failures, phantom/lost button presses, energy math now visible to the coverage gate |
+| Platforms | `TestLightErrorRollback` / cover / climate rollbacks, `TestRadiatorTurnOffWhileTurnOnPending`, climate comparison-clear heating 2/3/4 + cooling 5/6/7, `TestClimateTemperatureConfirmation`, `TestCoverOpenCloseAtEndStop`, 30 s backstop per platform, TRAP #5 skip, `test_brightness_edges.py` rewritten against the real `EvonLight` | Stuck optimistic state, dropped radiator commands, preset mapping (MUT-23), brightness rounding |
+| Setup / flows | `TestSetupRollback`, `test_flow_on_loaded_entry_reloads_exactly_once`, options-flow stale ID / hidden sections, `test_login_rate_limit_is_not_reported_as_invalid_auth[5 flows]`, `TestAttachTrigger`, `reconfigure_remote`, remote errors, `TestRemoveConfigEntryDevice`, real bulk-service handlers incl. `all_climate_*` | Leaked WS after failed setup, double reloads, unsavable options, dead device triggers |
+| Media | concurrent starts / stop during start, time-limit event path, recordings list after stop, recordings view (`.html`/`.svg`/traversal/symlink/dir refused), PyAV missing, doorbell latched at setup, sensor state/device classes, card signing race / stopwatch / double load, `evon-live-clock` | Orphan recording loops, wrong file reported, active content served, phantom rings |
+| MCP | `api-relogin.test.js` (real loopback HTTP server, incl. two in-flight rejections), `tools.test.js` (every tool and resource handler, allow-list, TS↔Python method-map parity), WS tests against a real loopback `ws` server | Broken re-login, wrong method names/bodies, radiator logic, socket isolation |
+| i18n | `test_every_language_uses_the_same_placeholders[lang]` | Placeholder drift between locales |
+
+Tests rewritten because they could not fail or pinned bugs: `test_brightness_edges.py`,
+`test_bulk_service_failures.py`, two `pass`-only and three tautological WS tests,
+`test_light_api_error_resets_state`, `test_normalize_invalid_port_zero`, `test_login_timeout`,
+`test_cleanup_stale_requests_cancels_future`, the invalid-params tests, the three reconnect-delay
+copies (deduplicated, `random` patched), the source-grep login/resubscribe tests,
+`test_concurrent_updates.py`, the recorder tests' real sleeps and real `/tmp` disk check. Two
+stub-only select tests were deleted (they tested a re-implementation of HA's own validation,
+TQ-CTRL-5); no test was skipped or weakened to make the suite pass.
+
+## Phase 3 — verification
+
+| Check | Baseline (d2726fc) | Final (HEAD) |
+|---|---|---|
+| `pytest` ×3 | 1532 passed | **1898 passed ×3** (42–44 s each, no flakes) |
+| Coverage line+branch | 84.9 % | **93.2 %** |
+| `ruff check` / `format --check` | clean | clean |
+| eslint / tsc | clean | clean |
+| `npm run test:mcp` | 30 passed | **92 passed** |
+| `npm audit` | 1 moderate (hono) | **0 vulnerabilities** |
+| mypy (advisory) | 119 errors | 120 errors (one more from new code; still advisory) |
+
+### Coverage per module (before → after)
+
+| Module | Before | After |
+|---|---|---|
+| `__init__.py` | 83 % | 92 % |
+| `api.py` | 88 % | 96 % |
+| `base_entity.py` | 95 % | 95 % |
+| `binary_sensor.py` | 97 % | 97 % |
+| `button.py` | 95 % | 95 % |
+| `camera.py` | 84 % | 96 % |
+| `camera_recorder.py` | 82 % | 79 % |
+| `climate.py` | 76 % | 88 % |
+| `config_flow.py` | 76 % | 89 % |
+| `const.py` | 100 % | 100 % |
+| `coordinator/__init__.py` | 79 % | 93 % |
+| `coordinator/button_press.py` | 89 % | 94 % |
+| `coordinator/processors/__init__.py` | 100 % | 100 % |
+| `coordinator/processors/air_quality.py` | 86 % | 100 % |
+| `coordinator/processors/bathroom_radiators.py` | 100 % | 100 % |
+| `coordinator/processors/blinds.py` | 100 % | 100 % |
+| `coordinator/processors/button_events.py` | 100 % | 100 % |
+| `coordinator/processors/cameras.py` | 82 % | 100 % |
+| `coordinator/processors/climate.py` | 100 % | 100 % |
+| `coordinator/processors/home_states.py` | 84 % | 100 % |
+| `coordinator/processors/intercoms.py` | 82 % | 100 % |
+| `coordinator/processors/lights.py` | 100 % | 100 % |
+| `coordinator/processors/scenes.py` | 83 % | 83 % |
+| `coordinator/processors/security_doors.py` | 84 % | 94 % |
+| `coordinator/processors/smart_meters.py` | 82 % | 100 % |
+| `coordinator/processors/switches.py` | 100 % | 100 % |
+| `coordinator/processors/valves.py` | 82 % | 100 % |
+| `coordinator/processors/weather.py` | 97 % | 97 % |
+| `cover.py` | 85 % | 96 % |
+| `device_trigger.py` | 74 % | 94 % |
+| `diagnostics.py` | 100 % | 100 % |
+| `event.py` | 91 % | 94 % |
+| `image.py` | 99 % | 99 % |
+| `light.py` | 85 % | 91 % |
+| `recordings.py` | 100 % | 100 % |
+| `recordings_view.py` | 100 % | 100 % |
+| `repairs.py` | 71 % | 100 % |
+| `select.py` | 93 % | 99 % |
+| `sensor.py` | 96 % | 96 % |
+| `statistics.py` | 85 % | 98 % |
+| `switch.py` | 81 % | 89 % |
+| `ws_client.py` | 76 % | 91 % |
+| `ws_control.py` | 100 % | 100 % |
+| `ws_mappings.py` | 89 % | 98 % |
+| **Total (line+branch)** | **84.9 %** | **93.2 %** |
+
+`camera_recorder.py` dropped (new state-machine / library-check code; the real MP4 encode
+path cannot run because PyAV is not in the test venv). `scenes.py` stays at 83 % (two
+defensive guards).
+
+### Mutation spot-check, repeated
+All 10 mutants that survived in Phase 1 were re-applied to HEAD (full suite per mutant):
+8 are now killed (MUT-7, 16, 23, 28, 35, 40, 48, 50 — each by a named test, raw results in
+`review/mutation_rerun.json`); MUT-39 and MUT-45
+no longer apply (the `..` check was replaced by the strict recording-name pattern; the
+unreachable `> 65535` port check was removed — `urlparse` already rejects it).
+
+### Coverage map — remaining untested areas and why
+- Real MP4 encoding (`camera_recorder._encode_mp4` with PyAV, timestamp overlay): PyAV is not
+  installed in the test venv; encoding is tested with PyAV/PIL stubbed.
+- Recordings view over real HTTP with HA auth (401 without a signed path): covered at the view
+  level only.
+- `ws_client.py` (91 %): rare error branches (close errors during disconnect, malformed
+  Callback frames).
+- `config_flow.py` (89 %): some remote-flow branches; `switch.py` (89 %): the unused
+  `EvonSwitch` class (dead in production, Needs decision History-3).
+- Anything requiring the live controller (hardware behaviour of group blinds, `IsOn`
+  semantics, initial values on subscribe): out of scope by design.
+
+## What I could not check
+- Nothing was run against the live Evon controller or Home Assistant (deliberately; see the
+  memory note about undocumented WS RPCs). The NET-1 / NET-6 / COORD-2 / CTRL-1/5/7 behaviour
+  on real hardware is unverified.
+- hassfest and HACS validation were not run locally (Docker); CI runs them.
+- The CI matrix (Ubuntu + macOS, Node 24 + 26) was not run; only macOS / Python 3.14.8 /
+  local Node.
+- `main` gained Renovate PRs #38–#42 after this branch was cut; not merged here.
+
 ## Needs decision
 
 | ID | Item | Why not fixed directly |
@@ -169,9 +340,32 @@ NET-4, NET-5 and MCP-1 and can be dropped individually.
 | History-1 | Split `coordinator/__init__.py` / `__init__.py`; base-entity helper for the optimistic sequence | Architectural refactor |
 | History-2 | Make mypy blocking (119 errors) | CI policy |
 | History-3 | Delete the dead relay-switch path (`EvonSwitch`, `process_switches`, `ENTITY_TYPE_SWITCHES` mappings) | Listed as intentional in AGENTS.md Architecture Decision 3 |
+| SETUP-9 | Sync areas for existing devices without an area — implemented, then **reverted** (591e6b4) | HA cannot tell "user set no area" from "never had one", so the Evon room would return on every reload |
+| SETUP-7 (part 2) | Bulk / home-state / season services still swallow API errors with a warning | Raising when every entry failed changes user-visible service semantics |
+| SETUP-13/16/17 | Remaining low setup findings (see review/audit_setup.md) | Not attempted |
+| MEDIA-6 | A recording in progress is lost on HA shutdown | Needs the STOP listener plus a time-boxed encode on shutdown — behaviour choice |
+| MEDIA-7 | Frame buffer capped by count (7200) only, up to 5 MB each | A byte cap needs a chosen limit |
+| MEDIA-10 | Missing door/intercom instance shows *unknown* (verified), not *unavailable* | Product decision on availability semantics (same as CTRL-10 general part) |
+| MEDIA-14 | Camera `ON_OFF` feature does nothing visible | Drop the feature (removes `camera.turn_off`) or make turn-off stop image requests |
+| MEDIA-16, 21–24 | Remaining low media findings | Not attempted |
+| CTRL-10 (general) | `available` ignores a missing per-entity instance; `EntityData` returns None instead of its default | Changes availability of every platform |
+| CTRL-13 rest / CTRL-14 / CTRL-15 | Unreachable defensive branches, duplicated platform logic, typing | Refactor |
+| COORD-10 (midnight) | Month slice can be off by one day if the controller shifts its array after midnight | Needs the controller's shift timing |
+| COORD-16 (rest) | Climate temperatures default to 0, `mode_saved` to 4 in cooling, missing blind position = open | Defaults affect displayed state; recommended: `None` for the temperatures |
+| COORD-19/21 | `Base.bLight` fetched but unused; season mode poll-only (no WS subscription) | Hardware-dependent |
+| COORD-NEW-2 | Weather data can stay stale indefinitely while a station keeps failing | Same product question as COORD-20 |
+| NET-12 | Climate min/max derivation duplicated in ws_mappings and the processor | Refactor |
+| TQ-NET-11, TQ-COORD-13, TQ-SETUP-7/9 | Duplicated mapping tests; `test_processors.py` mixes topics and string checks | Large test reorganisation |
+| MCP-17/20/22 | MCP shutdown hook design; lint `*.mjs`; custom home states / season tool | Architecture / CI scope / features |
+| MCP (detail GETs) | MCP read-only detail fetches run unbounded (HA side: 8 in flight) | Behaviour choice for the MCP server |
+| I18N-10/36/48, pt "conexão" | Unit "seconds"; sl service descriptions in informal imperative; pt Title Case | Style / wording judgement |
+| D2 (follow-up) | Button: a 10 s stale-press fallback was chosen for lost releases | The value is a judgement call; hardware never showed a lost release |
 
 ## Progress log
 
 - 2026-11-15 — branch created, baseline recorded.
 - 2026-11-15 — Phase 1: 10 parallel audit agents (9 read-only areas + mutation spot-check in an isolated worktree). Reports in `review/`. Committed a85cba4.
 - 2026-11-15 — Phase 2 started: 7 fix agents, each in its own git worktree on branch `review/fix-<area>` (network, coordinator, control, media, setup, mcp, i18n) with disjoint file ownership; commits are cherry-picked onto `review/full-audit` in severity order. Docs are updated by the main agent after the code fixes land. Shared rules: scratchpad `fix_brief.md` (regression test must fail before the fix; no test weakening; Needs-decision items untouched).
+- 2026-11-15 — usage limit interrupted the fix agents; all resumed from their worktrees.
+- 2026-11-15 — fix branches cherry-picked in order network → control → setup → media → MCP → i18n (translation conflicts with the new `rate_limited` key resolved by keeping both) → coordinator; small leftovers fixed directly.
+- 2026-11-15 — Phase 3: 3× full suite, coverage, mutation re-run, independent diff review (4 defects fixed, SETUP-9 reverted), docs updated. Done.
