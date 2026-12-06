@@ -2056,9 +2056,18 @@ class TestLoginErrorHandling:
     async def test_request_with_expired_token_and_login_timeout_is_connection_error(self):
         """NET-5: the hourly token refresh runs inside _request; a login timeout there
         must surface as EvonConnectionError, not a bare TimeoutError."""
+        import time
+
+        from custom_components.evon.api import TOKEN_TTL_SECONDS
+
         api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
         api._token = "old"
-        api._token_timestamp = 0.0  # long expired
+        # Expired relative to time.monotonic(): a bare 0.0 only reads as expired once
+        # the process's monotonic clock exceeds TOKEN_TTL_SECONDS, which is false on a
+        # freshly booted CI runner — the token then looked valid, no re-login ran, and
+        # the request proceeded (flaky CI failure). Anchor to monotonic() so it is
+        # expired on any machine.
+        api._token_timestamp = time.monotonic() - TOKEN_TTL_SECONDS - 1
         mock_session = MagicMock()
         mock_session.closed = False
         mock_session.post.side_effect = TimeoutError()
