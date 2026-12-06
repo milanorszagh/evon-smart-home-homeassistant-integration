@@ -10,7 +10,7 @@ installed. The README keeps a one-line summary per version.
 
 Issue and PR numbers refer to this repository unless stated otherwise.
 
-## [Unreleased]
+## [1.25.0] - 2026-12-06
 
 ### Breaking changes
 
@@ -214,10 +214,11 @@ Check these before updating:
 
 ### Security
 
-- **MCP server dependencies updated** (`zod` 4.6.7 and, through `npm audit fix`, the
-  `body-parser`, `qs`, `fast-uri` and `@hono/node-server` versions pulled in by the MCP
-  SDK), clearing all `npm audit` advisories. The MCP server now asks for Node.js 24.22.1 or
-  newer (the October 2026 security release).
+- **MCP server dependencies updated** (`zod` 4.6.7, `ws` 8.23.1 and, through `npm audit fix`,
+  the `body-parser`, `qs`, `fast-uri`, `@hono/node-server`, `cross-spawn` (7.1.2) and
+  `minimatch` (11.0.10) versions pulled in by the MCP SDK and the build tooling), clearing all
+  `npm audit` advisories. The MCP server now asks for Node.js 24.22.1 or newer (the October
+  2026 security release).
 - **Recording list in the camera card could run injected script.** A file with a crafted
   name in the recordings folder (for example uploaded through the media browser) was put
   into the card's HTML unescaped. The card now escapes everything it shows, and only files
@@ -1035,7 +1036,8 @@ No GitHub release was published for this tag.
 
 - Initial release with lights, blinds and climate support.
 
-[Unreleased]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.24.0...HEAD
+[Unreleased]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.25.0...HEAD
+[1.25.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.22.1...v1.23.0
 [1.22.1]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.22.0...v1.22.1
