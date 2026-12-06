@@ -286,9 +286,15 @@ def _recording_camera(tmp_path):
         return fn(*args)
 
     coord.hass.async_add_executor_job = AsyncMock(side_effect=_executor)
-    # Like HomeAssistant.async_create_background_task (the encode runs in one, MEDIA-6).
+    # Like HomeAssistant.async_create_background_task (the capture loop runs in one, MEDIA-6).
     coord.hass.async_create_background_task = MagicMock(
         side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
+    )
+    # Like HomeAssistant.async_create_task: the encode is a tracked task (MEDIA-6).
+    coord.hass.async_create_task = MagicMock(
+        side_effect=lambda target, name=None, eager_start=True: asyncio.get_running_loop().create_task(
+            target, name=name
+        )
     )
     cam = EvonCamera(coord, "Intercom1.Cam", "Intercom Camera", "Hallway", _make_entry())
     cam.hass = MagicMock()

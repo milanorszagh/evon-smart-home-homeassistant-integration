@@ -231,6 +231,48 @@ class TestButtonEventEntity:
             entity._handle_coordinator_update()
             mock_trigger.assert_called_once_with("single_press")
 
+    def test_two_events_in_one_update_are_both_fired(self):
+        """A click followed by a long hold reaches the entity as ONE update carrying
+        two events; both must be triggered, the click first."""
+        button = {"id": "btn1", "name": "Test Button", "is_on": False, "last_event_type": None, "last_event_id": 0}
+        coordinator = self._make_coordinator([button])
+        entity = self._make_entity(coordinator, button)
+
+        with (
+            patch.object(entity, "_trigger_event") as mock_trigger,
+            patch.object(entity, "async_write_ha_state") as mock_write,
+        ):
+            # What _fire_button_event leaves after single_press + long_press.
+            button["prev_event_type"] = "single_press"
+            button["last_event_type"] = "long_press"
+            button["last_event_id"] = 2
+            entity._handle_coordinator_update()
+            assert [c.args[0] for c in mock_trigger.call_args_list] == ["single_press", "long_press"]
+            # The click gets a state write of its own (the long press is written by
+            # the regular coordinator update).
+            assert mock_write.call_count >= 1
+
+    def test_single_event_ignores_the_previous_type(self):
+        """prev_event_type is only used when the id advanced by two."""
+        button = {
+            "id": "btn1",
+            "name": "Test Button",
+            "is_on": False,
+            "prev_event_type": "single_press",
+            "last_event_type": "single_press",
+            "last_event_id": 1,
+        }
+        coordinator = self._make_coordinator([button])
+        entity = self._make_entity(coordinator, button)
+        entity._last_event_id = 1
+
+        with patch.object(entity, "_trigger_event") as mock_trigger:
+            button["prev_event_type"] = "single_press"
+            button["last_event_type"] = "double_press"
+            button["last_event_id"] = 2
+            entity._handle_coordinator_update()
+            mock_trigger.assert_called_once_with("double_press")
+
     def test_no_event_on_same_event_id(self):
         """Entity should not re-fire when last_event_id hasn't changed."""
         button = {

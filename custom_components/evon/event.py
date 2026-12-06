@@ -139,6 +139,13 @@ class EvonButtonEvent(EvonEntity, EventEntity):
 
         # Fire the event when the coordinator's monotonic counter advances.
         if current_event_type and current_event_id != self._last_event_id:
+            # Two events in one coordinator update (a click followed by a long
+            # hold: single/double press, then long_press): report the first one
+            # too, with a state write of its own, instead of only the last.
+            prev_event_type = data.get("prev_event_type")
+            if prev_event_type and current_event_id == self._last_event_id + 2:
+                self._trigger_event(prev_event_type)
+                self.async_write_ha_state()
             self._trigger_event(current_event_type)
 
         # Always resync to the coordinator's counter — including the reset to 0

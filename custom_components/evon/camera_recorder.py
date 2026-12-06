@@ -315,7 +315,10 @@ class EvonCameraRecorder:
         # which HA cancels at shutdown. Cancelling the encode half-way cleared the
         # frames while the executor was still encoding them, and lost the
         # recording; async_shutdown() waits for this task instead.
-        self._finalize_task = self._hass.async_create_background_task(
+        # A TRACKED task, not a background task: HA cancels every background task
+        # before it fires EVENT_HOMEASSISTANT_STOP, which would cancel an encode
+        # that is already running when the shutdown starts.
+        self._finalize_task = self._hass.async_create_task(
             self._async_encode_recording(), name=f"evon_recording_encode_{self._camera.entity_id}"
         )
         return await asyncio.shield(self._finalize_task)
