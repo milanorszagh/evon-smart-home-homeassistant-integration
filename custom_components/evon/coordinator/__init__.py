@@ -1381,6 +1381,10 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Update entity data so the event entity can pick it up.
         # Use a monotonic counter so repeated same-type presses are detected.
+        # A click followed by a long hold fires twice inside one WS update (click,
+        # then long_press) before the event entity is notified once; it reads
+        # prev_event_type to report the first of the two (id advanced by 2).
+        entity_data["prev_event_type"] = entity_data.get("last_event_type")
         entity_data["last_event_type"] = press_type
         entity_data["last_event_id"] = entity_data.get("last_event_id", 0) + 1
 

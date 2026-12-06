@@ -29,6 +29,13 @@ def mock_hass():
     hass.async_create_background_task = MagicMock(
         side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
     )
+    # Like HomeAssistant.async_create_task: the encode is a tracked task, which HA
+    # does not cancel before EVENT_HOMEASSISTANT_STOP.
+    hass.async_create_task = MagicMock(
+        side_effect=lambda target, name=None, eager_start=True: asyncio.get_running_loop().create_task(
+            target, name=name
+        )
+    )
     return hass
 
 
@@ -388,6 +395,25 @@ class TestShutdown:
         finally:
             with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
                 await recorder.async_stop()
+
+    @pytest.mark.asyncio
+    async def test_encode_is_not_a_background_task(self, recorder, mock_hass, tmp_path):
+        """HA cancels background tasks before EVENT_HOMEASSISTANT_STOP; an encode
+        running at that moment must not be one of them."""
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        recorder._camera.async_camera_image = AsyncMock(return_value=_create_test_jpeg())
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=_fake_encode),
+        ):
+            await recorder.async_start(max_duration=300)
+            await asyncio.sleep(0.05)  # capture a few frames
+            assert await recorder.async_stop() is not None
+
+        # Only the capture loop is a background task; the encode is a tracked task.
+        mock_hass.async_create_background_task.assert_called_once()
+        mock_hass.async_create_task.assert_called_once()
+        assert "encode" in mock_hass.async_create_task.call_args.kwargs["name"]
 
     @pytest.mark.asyncio
     async def test_shutdown_saves_the_running_recording(self, recorder, mock_hass, tmp_path):

@@ -26,6 +26,13 @@ def mock_hass():
     hass.async_create_background_task = MagicMock(
         side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
     )
+    # Like HomeAssistant.async_create_task: the encode is a tracked task, which HA
+    # does not cancel before EVENT_HOMEASSISTANT_STOP.
+    hass.async_create_task = MagicMock(
+        side_effect=lambda target, name=None, eager_start=True: asyncio.get_running_loop().create_task(
+            target, name=name
+        )
+    )
     return hass
 
 

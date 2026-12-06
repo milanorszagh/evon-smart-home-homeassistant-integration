@@ -7,7 +7,7 @@ pytest-cov>=6.0.0
 # version (hacs.json / README), and bump both together.
 pytest-homeassistant>=2026.11.0
 # Same pin as requirements-lint.txt (CI lint job), so a local `ruff format` matches CI.
-ruff==0.17.4
+ruff==0.17.6
 mypy>=1.19.0
 # Required by homeassistant.components.camera.img_util (imported at module level).
 # Without this, any test that imports our camera.py fails on collection.
