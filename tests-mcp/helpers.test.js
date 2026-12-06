@@ -37,6 +37,28 @@ test("deviceKindOf maps controllable classes and nothing else", async () => {
   }
 });
 
+test("deviceKindOf covers every controllable class", async () => {
+  const { deviceKindOf } = await import(HELPERS_URL);
+  assert.equal(deviceKindOf("SmartCOM.Light.DynamicRGBWLight"), "light");
+  assert.equal(deviceKindOf("SmartCOM.Light.LightGroup"), "light");
+  assert.equal(deviceKindOf("SmartCOM.Blind.Blind"), "blind");
+  assert.equal(deviceKindOf("SmartCOM.Clima.ClimateControl"), "climate");
+  assert.equal(deviceKindOf("ClimateControlUniversal"), "climate");
+});
+
+test("climate class match is a substring match like the HA integration (MCP-10)", async () => {
+  // AGENTS.md Architecture Decision #11: `ClimateControlUniversal in class_name`
+  const { deviceKindOf, filterClimateDevices } = await import(HELPERS_URL);
+  assert.equal(deviceKindOf("Heating.ClimateControlUniversal.V2"), "climate");
+  const instances = [
+    { ID: "C1", ClassName: "Heating.ClimateControlUniversal.V2", Name: "Living", Group: "" },
+    { ID: "C2", ClassName: "SmartCOM.Clima.ClimateControl", Name: "Bath", Group: "" },
+    { ID: "C3", ClassName: "Heating.ClimateControlUniversal", Name: "", Group: "" },
+    { ID: "V1", ClassName: "SmartCOM.Clima.Valve", Name: "Valve", Group: "" },
+  ];
+  assert.deepEqual(filterClimateDevices(instances).map((i) => i.ID), ["C1", "C2"]);
+});
+
 test("requireDevice refuses intercom sub-instances, wrong kinds, templates and unknown IDs", async () => {
   const instances = [
     { ID: "SC1_M01.Light3", ClassName: "SmartCOM.Light.LightDim", Name: "Kitchen", Group: "" },
@@ -64,4 +86,36 @@ test("requireDevice refuses intercom sub-instances, wrong kinds, templates and u
   } finally {
     global.fetch = originalFetch;
   }
+});
+
+async function withInstancesReply(body, fn) {
+  const originalFetch = global.fetch;
+  global.fetch = async (url) => {
+    if (String(url).endsWith("/login")) {
+      return new Response("", { status: 200, headers: { "x-elocs-token": "t" } });
+    }
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const helpers = await import(HELPERS_URL + `?v=${Date.now()}-${Math.random()}`);
+    await fn(helpers);
+  } finally {
+    global.fetch = originalFetch;
+  }
+}
+
+test("getInstances rejects a reply without a data array with a clear error (MCP-6)", async () => {
+  for (const body of [{ statusCode: 200, statusText: "OK" }, { statusCode: 200, data: { not: "a list" } }]) {
+    await withInstancesReply(body, async ({ getInstances, fetchLightsWithState }) => {
+      await assert.rejects(getInstances(), /Unexpected response shape from \/instances/);
+      await assert.rejects(fetchLightsWithState(), /Unexpected response shape from \/instances/);
+    });
+  }
+});
+
+test("getInstances accepts a bare JSON array as the instance list", async () => {
+  const list = [{ ID: "SC1_M01.Light3", ClassName: "SmartCOM.Light.LightDim", Name: "Kitchen", Group: "" }];
+  await withInstancesReply(list, async ({ getInstances }) => {
+    assert.deepEqual(await getInstances(), list);
+  });
 });

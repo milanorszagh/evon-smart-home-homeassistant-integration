@@ -12,7 +12,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import EvonApi
+from .api import EvonApi, EvonApiError
 from .const import DOMAIN, OPTIMISTIC_STATE_TIMEOUT, POST_COMMAND_QUIESCE_PERIOD
 from .coordinator import EvonDataUpdateCoordinator
 
@@ -21,6 +21,18 @@ _LOGGER = logging.getLogger(__name__)
 # Sentinel distinguishing "no snapshot passed" from a legitimate None snapshot
 # (None means "no WS update ever recorded for this entity").
 _SNAPSHOT_UNSET: Any = object()
+
+
+def hub_link(coordinator: EvonDataUpdateCoordinator) -> dict[str, Any]:
+    """Return the DeviceInfo keyword that links a device to the Evon hub device.
+
+    Empty until the hub device is registered: passing ``via_device_id=None``
+    explicitly would unlink the device from the hub, while an omitted key stays
+    ``UNDEFINED`` and leaves the registry entry alone. Use as ``DeviceInfo(..., **hub_link(coordinator))``.
+    """
+    if (hub_device_id := coordinator.hub_device_id) is not None:
+        return {"via_device_id": hub_device_id}
+    return {}
 
 
 class EntityData:
@@ -67,6 +79,10 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     _attr_has_entity_name = True
     _entity_type: str | None = None
+    # Every entity carries websocket_connected (extra_state_attributes); recording
+    # it writes a new attribute row for every entity whenever the WebSocket flaps.
+    # HA does not merge this set across subclasses: extend it with `|`.
+    _unrecorded_attributes = frozenset({"websocket_connected"})
 
     def _get_data(self) -> dict[str, Any] | None:
         """Get this entity's data from the coordinator."""
@@ -99,8 +115,17 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     @property
     def available(self) -> bool:
-        """Return True if entity is available."""
-        return self.coordinator.last_update_success and self.coordinator.data is not None
+        """Return True if the coordinator is healthy and reports this entity's instance.
+
+        An entity bound to an instance (``_entity_type`` set) is unavailable while
+        the coordinator has no data for it, instead of reporting defaults (door
+        "closed", light off, climate OFF). Instances whose detail GET failed
+        transiently are carried over by the poll, so this does not flap. Entities
+        without ``_entity_type`` (selects, hub-level) read no per-instance data.
+        """
+        if not self.coordinator.last_update_success or self.coordinator.data is None:
+            return False
+        return self._entity_type is None or self._get_data() is not None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -117,18 +142,16 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     def _build_device_info(self, model: str) -> DeviceInfo:
         """Build device info dictionary."""
-        info = DeviceInfo(
+        optional = {**hub_link(self.coordinator)}
+        if self._room_name:
+            optional["suggested_area"] = self._room_name
+        return DeviceInfo(
             identifiers={(DOMAIN, self._instance_id)},
             name=self._device_name,
             manufacturer="Evon",
             model=model,
+            **optional,
         )
-        # Omit rather than pass None: an explicit None would unlink the device from the hub.
-        if (hub_device_id := self.coordinator.hub_device_id) is not None:
-            info["via_device_id"] = hub_device_id
-        if self._room_name:
-            info["suggested_area"] = self._room_name
-        return info
 
     def _clear_optimistic_state_if_expired(self) -> None:
         """Clear optimistic state if the 30s backstop timeout has expired."""
@@ -141,6 +164,30 @@ class EvonEntity(CoordinatorEntity[EvonDataUpdateCoordinator]):
 
     def _reset_optimistic_state(self) -> None:
         """Reset entity-specific optimistic state fields. Override in subclasses."""
+
+    def _rollback_optimistic_state(self) -> None:
+        """Drop ALL optimistic state after a failed command and write device state.
+
+        Clearing only the failed command's own field would orphan fields left by an
+        earlier, still-unconfirmed command: with the timestamp gone, the 30 s
+        backstop (which needs a timestamp) could never clear them.
+        """
+        self._reset_optimistic_state()
+        self._optimistic_state_set_at = None
+        self.async_write_ha_state()
+
+    def _command_error(self, err: EvonApiError) -> EvonApiError:
+        """Return a translated error for a failed command on this entity (I18N-4).
+
+        Raise it ``from err``. The class of ``err`` is kept, so ``except EvonApiError``
+        (and subclass) handlers still match; the raw API error stays untranslated
+        inside the translated sentence via the ``{error}`` placeholder.
+        """
+        return type(err)(
+            translation_domain=DOMAIN,
+            translation_key="command_failed",
+            translation_placeholders={"name": self._device_name, "error": str(err)},
+        )
 
     def _set_optimistic_timestamp(self) -> None:
         """Record when optimistic state was set."""

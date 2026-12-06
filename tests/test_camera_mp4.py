@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import io
 from pathlib import Path
@@ -21,6 +22,10 @@ def mock_hass():
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
     hass.bus = MagicMock()
     hass.bus.async_fire = MagicMock()
+    # Like HomeAssistant.async_create_background_task (the encode runs in one, MEDIA-6).
+    hass.async_create_background_task = MagicMock(
+        side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
+    )
     return hass
 
 
@@ -148,7 +153,10 @@ class TestFinalizeRecording:
 
     @pytest.mark.asyncio
     async def test_finalize_invalidates_recordings_cache(self, recorder, mock_hass, tmp_path):
-        """Test finalize sets recordings cache to None."""
+        """Finalize forces the next refresh but keeps the old list visible (MEDIA-3).
+
+        Dropping the list made the card show "No recordings yet" right after a stop.
+        """
         from custom_components.evon.camera_recorder import RecordingState
 
         mock_hass.config.path = MagicMock(side_effect=lambda *args: str(tmp_path / "/".join(args)))
@@ -161,7 +169,8 @@ class TestFinalizeRecording:
         with patch.object(recorder, "_encode_mp4"):
             await recorder._finalize_recording()
 
-        assert recorder._recordings_cache is None
+        assert recorder.get_recent_recordings() == [{"filename": "old.mp4"}]
+        assert recorder.recordings_cache_needs_refresh()
 
 
 class TestEncodeMp4:

@@ -105,8 +105,16 @@ class TestDoorbellEvent:
         from custom_components.evon.const import ENTITY_TYPE_INTERCOMS
 
         coordinator = MagicMock()
-        coordinator.data = {ENTITY_TYPE_INTERCOMS: intercoms or []}
+        coordinator.data = {ENTITY_TYPE_INTERCOMS: intercoms if intercoms is not None else []}
         coordinator.last_update_success = True
+
+        def _get_entity_data(entity_type, instance_id):
+            for entity in coordinator.data.get(entity_type, []):
+                if entity.get("id") == instance_id:
+                    return entity
+            return None
+
+        coordinator.get_entity_data = MagicMock(side_effect=_get_entity_data)
         return coordinator
 
     def _make_entity(self, coordinator, intercom_data, entry=None):
@@ -159,6 +167,36 @@ class TestDoorbellEvent:
 
         with patch.object(entity, "_trigger_event") as mock_trigger:
             entity._last_doorbell_state = True
+            entity._handle_coordinator_update()
+            mock_trigger.assert_not_called()
+
+    def test_no_ring_for_a_latched_value_seen_at_setup(self):
+        """Regression (MEDIA-13): doorbell_triggered already True when the entity is
+        created (latched in the poll after a reload) must not fire 'ring'."""
+        intercom = {"id": "Intercom1", "name": "Front Door", "doorbell_triggered": True}
+        coordinator = self._make_coordinator([intercom])
+        entity = self._make_entity(coordinator, intercom)
+
+        with patch.object(entity, "_trigger_event") as mock_trigger:
+            entity._handle_coordinator_update()
+            mock_trigger.assert_not_called()
+
+            intercom["doorbell_triggered"] = False
+            entity._handle_coordinator_update()
+            intercom["doorbell_triggered"] = True
+            entity._handle_coordinator_update()
+            mock_trigger.assert_called_once_with("ring")
+
+    def test_no_ring_when_the_instance_reappears_latched(self):
+        """Missing data means the previous value is unknown: do not fire on return."""
+        intercom = {"id": "Intercom1", "name": "Front Door", "doorbell_triggered": False}
+        coordinator = self._make_coordinator([intercom])
+        entity = self._make_entity(coordinator, intercom)
+
+        with patch.object(entity, "_trigger_event") as mock_trigger:
+            coordinator.data["intercoms"] = []
+            entity._handle_coordinator_update()
+            coordinator.data["intercoms"] = [{**intercom, "doorbell_triggered": True}]
             entity._handle_coordinator_update()
             mock_trigger.assert_not_called()
 

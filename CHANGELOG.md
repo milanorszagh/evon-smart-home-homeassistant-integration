@@ -10,10 +10,128 @@ installed. The README keeps a one-line summary per version.
 
 Issue and PR numbers refer to this repository unless stated otherwise.
 
-## [Unreleased]
+## [1.25.0] - 2026-12-06
+
+### Breaking changes
+
+Check these before updating:
+
+- **Requires Home Assistant 2026.11 or newer.**
+  *Who:* everyone on Home Assistant 2026.10 or older.
+  *What to do:* update Home Assistant first. Until then the Marketplace/HACS keeps offering
+  1.24.0, which keeps working.
+- **The Home State select no longer accepts the old Evon IDs.** `select.select_option` with
+  `HomeStateAtHome`, `HomeStateNight`, `HomeStateWork` or `HomeStateHoliday` now fails
+  with an "invalid option" error, so an automation or script that still sends them stops at
+  that step.
+  *Who:* anyone whose automations, scripts or dashboards were set up before 1.23.0 and
+  never changed. 1.23 and 1.24 still accepted these values and logged
+  `Option 'HomeState…' for select.… is deprecated` — if that warning is in your log, you
+  are affected.
+  *What to do:* replace them with `at_home`, `night`, `work` and `holiday`. State
+  conditions that compare against the old values already stopped matching in 1.23.0; the
+  Evon ID itself is still in the select's `evon_id` attribute. The `evon.set_home_state`
+  action is unchanged.
+- **`evon.set_home_state` and `evon.set_season_mode` reject invalid values.** An unknown
+  `state` (anything but `at_home`, `night`, `work`, `holiday`) or `mode` (anything but
+  `heating`, `cooling`) now fails the action with an error. Before, the call was logged
+  and reported as successful but did nothing.
+  *Who:* only automations or scripts that pass such a value (for example a typo, or the old
+  `HomeStateNight` IDs) — they did nothing before and now stop at that step.
+  *What to do:* use one of the listed values.
+- **Evon actions report an error when nothing worked.** The bulk actions
+  (`evon.all_lights_off`, `evon.all_blinds_open`/`close`, `evon.all_climate_*`),
+  `evon.set_home_state` and `evon.set_season_mode` now fail with an error when none of their
+  commands reached the Evon system (for example while it is unreachable); before, they logged a
+  warning and reported success. If only some devices fail, the action still succeeds.
+  `evon.start_recording` / `evon.stop_recording` fail with an error for an entity that is not
+  an Evon camera instead of only logging it.
+  *Who:* automations and scripts that call these actions while the Evon system may be
+  unreachable — they used to carry on silently and now stop at that step.
+  *What to do:* nothing, if stopping is what you want; otherwise set `continue_on_error: true`
+  on that step.
+- **MCP server: `call_method` and the control tools only act on lights, blinds, climate and
+  bathroom radiators, and `call_method` only accepts the documented methods of each device
+  kind** — lights `SwitchOn`, `SwitchOff`, `BrightnessSetScaled`; blinds `Open`, `Close`,
+  `Stop`, `SetPosition`, `SetAngle`; climate `WriteDayMode`, `WriteNightMode`,
+  `WriteFreezeMode`, `WriteCurrentSetTemperature`; radiators `SwitchOneTime`, `Switch`.
+  `SetValue` and the old generic names (`Toggle`, `SetBrightness`, `SetTemperature`, …) are
+  gone.
+  *Who:* only people who use the bundled MCP server (for AI assistants) to call methods on
+  other devices (intercom, security, logic objects), to write raw property values, or who
+  relied on the old generic method names.
+  *What to do:* use the dedicated tools or the method names above, or the Evon web app for
+  anything else.
+- **MCP server: requires Node.js 24.22.1 or newer** (the October 2026 security release;
+  1.24.0 accepted any Node.js 24).
+  *Who:* only MCP server users on an older Node.js 24.
+  *What to do:* update Node.js.
+
+### Added
+
+- **Delete leftover devices.** A device that the Evon system no longer reports can now be
+  deleted from its device page; devices that still exist cannot.
+- **"Too many login attempts" during setup.** A throttled login now shows its own message
+  in the setup, reconfigure and re-authentication dialogs instead of "invalid credentials".
+- **Local weather stations.** A station wired to this controller (`Apps.WeatherStation`,
+  e.g. `WeatherStation9118`) is now discovered in the apartment's own instance list and
+  read with a plain instance GET every 30 seconds — no Home Connect proxy needed. Until
+  now only `Weather.ProxyStation` on a shared controller was supported, so a system with
+  its own station got no weather entities at all. Both shapes expose the same sensors;
+  `Connected`/`PollingActivated` are reported by the proxy shape only, so those two
+  diagnostic binary sensors are skipped for a local station instead of staying unknown.
+  The station name the controller stores with a trailing space is now stripped.
+
+### Changed
+
+- **`evon.refresh` and `evon.reconnect_websocket` are for administrators only.** Each call
+  makes the Evon system do a full refresh or a new login; a non-admin user calling them
+  repeatedly could keep it busy. Automations and scripts can still use both actions; a
+  non-admin user calling them directly gets an "unauthorized" error.
+- **No full poll after Evon actions while the WebSocket is connected.** The bulk light,
+  blind and climate actions and `evon.set_home_state` rely on the real-time updates instead
+  of forcing a poll that kept the controller busy for several seconds (`evon.set_season_mode`
+  still polls).
+- **Calmer reconnects.** When the Evon system or the remote relay keeps closing the
+  WebSocket right after connecting, the integration now waits longer before each new attempt
+  instead of reconnecting immediately; failed attempts log one warning line without a
+  traceback, and a hanging connection attempt gives up after 15 seconds.
+- **Climate temperatures use Home Assistant 2026.11's `native_*` properties.** Removes the
+  three deprecation warnings logged at every start ("will stop working in Home Assistant
+  2027.11").
+- **A failed unload no longer leaves a dead connection behind.** If any part of an unload
+  fails, the connection and services keep running until the next Home Assistant restart
+  instead of being torn down halfway.
+- **Repair issues belong to their config entry**, so Home Assistant removes them together
+  with the entry.
+- **`camera.turn_on` / `camera.turn_off` are no longer offered for the Evon camera.** They
+  changed nothing (turning the camera "off" did not stop the pictures), so the on/off switch
+  is gone from the camera.
+- **More of the integration is translated.** The smart-meter and air-quality sensors (power,
+  energy, voltage, current, frequency, feed-in, CO2, humidity), the doorbell snapshot images
+  and their device, and the error messages shown when an Evon command or action fails are now
+  shown in your Home Assistant language (all 10 supported languages). Entity IDs do not
+  change; entities you renamed yourself keep your name. Raw error details from the Evon
+  system stay in English inside the translated message.
 
 ### Fixed
 
+- **WebSocket status and latency sensors are named again.** Both showed only the device name
+  ("Evon Smart Home"); they are now "WebSocket Status" and "WebSocket Latency" (translated).
+  Entity IDs do not change.
+- **Entities go unavailable when the Evon system stays offline.** After about 10 minutes
+  without a successful update (and no live WebSocket connection) all Evon entities show
+  "unavailable" instead of their last values, which looked live indefinitely. They come back
+  with the first successful update. Shorter outages keep the last values as before.
+- **A device the Evon system no longer reports shows "unavailable"** instead of made-up
+  values — a door contact showed "closed", a thermostat "off" and a light "off".
+- **Weather station sensors go unavailable when the station cannot be read for about
+  10 minutes** instead of showing the last reading indefinitely; they come back with the next
+  successful reading.
+- **Missing readings show "unknown" instead of made-up values.** A thermostat whose current
+  or target temperature was not reported showed 0 °C, and a blind without a reported
+  position showed "open"; both now show unknown. A thermostat without a reported preset
+  shows the comfort preset of the current season (cooling comfort in summer).
 - **Camera snapshot after the session expired.** The snapshot request followed the
   controller's redirect to its login page and showed that page's bytes as the image; it
   now logs in again and retries.
@@ -27,13 +145,88 @@ Issue and PR numbers refer to this repository unless stated otherwise.
   5 seconds later and logged `Post-command recheck firing` (about 200 times a day on the
   reference system). The command is still sent; the fallback poll is skipped
   only when the device itself already reported that state and the WebSocket is connected.
+- **Door opener could release the door twice.** If the WebSocket dropped while the door
+  command was waiting for its confirmation, the command was sent again over HTTP. It is now
+  never repeated once it has been sent; the same applies to scenes and to turning a bathroom
+  radiator off (a toggle).
+- **Every wall button "pressed itself" after a reconnect.** When the WebSocket connected or
+  reconnected, the current button states the Evon system sends were taken as releases, and
+  every button fired a single press — automations on button presses ran by themselves, e.g.
+  in the middle of the night. These values are now ignored.
+- **Device triggers never fired.** Automations using the Evon device triggers (wall button
+  single/double/long press, doorbell pressed) were never triggered. They work now.
+- **`evon.reconnect_websocket` left the WebSocket without updates.** After the action the
+  connection came back but was subscribed to nothing, so real-time updates stopped until
+  the next restart.
+- **Energy statistics history was flattened.** Every daily import rewrote the starting
+  point of its 31-day window as 0, which wiped the consumption of the day (and month) that
+  had just left the window. Imports now continue the stored history. Days and months
+  already flattened by earlier versions cannot be restored. Failed imports are logged and
+  retried at most once an hour.
+- **Missing meter readings reported as 0.** A smart meter whose total energy or feed-in
+  energy was missing in a poll reported 0, which looked like a meter reset to the energy
+  dashboard. It is now reported as unknown.
+- **A single failed request no longer blanks a device.** A device whose state could not be
+  fetched in one poll keeps its previous state; a failed thermostat read no longer switches
+  the whole house to heating; a poll in which every request failed now counts as a failed
+  poll; a failed weather-station read keeps the previous values.
+- **Bathroom radiator could keep heating.** Turning a radiator off right after turning it on,
+  before the system confirmed the "on", was silently ignored; it now reports an error so you
+  can try again. A failed "off" re-reads the real state.
+- **Blind, light, climate and select glitches.** A failed command now clears every
+  pending optimistic value (some stayed stuck until the next update); opening a blind that
+  is already open or closing one that is closed no longer shows it as moving (the next
+  click was mistaken for "stop"); brightness is converted with consistent rounding; a target
+  temperature like 21.3 °C is confirmed instead of being shown as pending; `climate.set_temperature`
+  honours an `hvac_mode` passed with it; setting only the colour temperature of a light that is off now also switches it on; the cooling mode is always offered while the room
+  reports cooling; min/max temperature never disappear when data is missing.
+- **Doorbell rang after a reload.** The doorbell event fired for a ring that was already
+  latched when the integration started or the intercom reappeared.
+- **Camera recordings.** Starting a recording twice in quick succession (double click,
+  automation and user) produced overlapping recordings; a stop during the start is now
+  honoured; the recording-finished event of the time-limit stop reported the wrong file (or
+  fired after a failed recording); the recordings list briefly emptied after a stop; a
+  recording no longer starts (and records for minutes) when the video libraries are missing;
+  a recording that is running when Home Assistant restarts or shuts down is now saved (the
+  shutdown waits up to 20 seconds for it) instead of being lost.
+  In the card, a slow reply for an earlier click no longer plays the wrong recording and the
+  stopwatch resumes when the popup is reopened during a recording (after updating, reload the
+  card resource — see the README's card section).
+- **Double reload after reconfigure or re-authentication.** The integration reloaded twice;
+  it now reloads exactly once.
+- **Options form could not be saved** when a light stored as non-dimmable was no longer
+  offered in the list.
+- **Throttled or failing logins opened the re-authentication dialog.** A login answered with
+  "too many requests", a server error or a timeout is now treated as a temporary outage,
+  not as wrong credentials. Concurrent requests with an expired session log in only once.
+- **Setup failures left a connection running.** If setup failed late, the WebSocket and the
+  Evon actions stayed active; they are now cleaned up.
+- **Weather-station entities were removed as stale** when the station ID contained a dot.
+- **Host names are case-insensitive.** `HTTP://My-Evon.local:80/` and `http://my-evon.local`
+  are now recognised as the same system (no duplicate entry); only `http://` and `https://`
+  are accepted.
+- **Recorder database growth.** The `websocket_connected` attribute of every entity and the
+  camera's `recording_duration` / `recording_frames` are no longer recorded (every WebSocket
+  flap and every recording second wrote new attribute rows).
+- **Translations.** Grammar, terminology and leftover English fixed in all ten languages
+  (Czech, German, English, Spanish, French, Italian, Polish, Portuguese, Slovak, Slovenian).
+- **MCP server:** re-login after an expired session (the redirect to the login page was
+  returned as data); radiators are turned on with `SwitchOneTime` instead of a toggle (which
+  could turn a running radiator off) and "off" only toggles a radiator that is on; moving a
+  blind's position keeps its tilt and vice versa; brightness, position and angle must be
+  whole numbers; `EVON_HOST` with a trailing slash or without `http(s)://` and a missing
+  `EVON_PASSWORD` are detected at startup; bulk commands keep at most two requests in
+  flight; "all lights" falls back to one call per light only when the group command was
+  rejected; `ClimateControlUniversal` devices are recognised like in the integration; the
+  radiator time remaining is reported in minutes.
 
 ### Security
 
-- **MCP server dependencies updated** (`zod` 4.6.7 and, through `npm audit fix`, the
-  `body-parser`, `qs`, `fast-uri` and `@hono/node-server` versions pulled in by the MCP
-  SDK), clearing all `npm audit` advisories. The MCP server now asks for Node.js 24.22.1 or
-  newer (the October 2026 security release).
+- **MCP server dependencies updated** (`zod` 4.6.7, `ws` 8.23.1 and, through `npm audit fix`,
+  the `body-parser`, `qs`, `fast-uri`, `@hono/node-server`, `cross-spawn` (7.1.2) and
+  `minimatch` (11.0.10) versions pulled in by the MCP SDK and the build tooling), clearing all
+  `npm audit` advisories. The MCP server now asks for Node.js 24.22.1 or newer (the October
+  2026 security release).
 - **Recording list in the camera card could run injected script.** A file with a crafted
   name in the recordings folder (for example uploaded through the media browser) was put
   into the card's HTML unescaped. The card now escapes everything it shows, and only files
@@ -43,6 +236,9 @@ Issue and PR numbers refer to this repository unless stated otherwise.
 - **Camera snapshots:** no redirects followed, only image responses up to 5 MB accepted.
 - **Host URLs with `user:password@` are rejected** in the config flow (the credentials were
   kept in the entry title and the device link).
+- **Recordings are served only as MP4.** The recordings URL serves only files named like the
+  integration's recordings, always as video, so another file placed in the recordings folder
+  (for example an HTML file uploaded via Samba) cannot run as a page in Home Assistant.
 - **Weather station:** only the two read paths are forwarded through the Home Connect proxy,
   and station IDs reported by the shared controller are validated.
 - **MCP server:** control tools and `call_method` act only on lights, blinds, climate and
@@ -56,9 +252,20 @@ Issue and PR numbers refer to this repository unless stated otherwise.
 
 ### Project
 
+- **Marketplace.** README install steps now use the Home Assistant Marketplace (which
+  replaced HACS in 2026.11) and its `marketplace_repository` link; `manifest.json` declares
+  `categories` for Marketplace browsing; `hacs.json` minimum HA is 2026.11.0.
+- `DeviceInfo` is built with keyword arguments only (it became a dataclass in 2026.11; the
+  dict-style writes ran through a compatibility layer). `async_setup_entry`,
+  `async_unload_entry` and `async_migrate_entry` return `None`; unload failures raise
+  `ConfigEntryError`. Removed the never-reachable "configuration from a newer version"
+  repair issue: Home Assistant refuses such an entry itself before the integration runs.
 - CI hardening: workflows run with a read-only `GITHUB_TOKEN`, every action is pinned by
   commit SHA, ruff and pip-audit come from a pinned `requirements-lint.txt`, and Renovate
   waits 3 days after a release before proposing (or automerging) it.
+- Tests run on `pytest-homeassistant`, Home Assistant core's own test package, against
+  HA 2026.11; `pytest-homeassistant-custom-component` stopped at HA 2026.10 and is no
+  longer maintained. Tests no longer open network sockets or write into the repository.
 - `scripts/ha-logs.sh` no longer passes its arguments to the remote shell (the line count
   must be a number, the text filter is applied locally).
 - CI runs the MCP server lint, build, tests and `npm audit` on Node.js 24 and 26, and
@@ -69,6 +276,12 @@ Issue and PR numbers refer to this repository unless stated otherwise.
   (#31, #32, #34).
 - Docs and example scripts use placeholders instead of a real Engine ID, LAN IP and local
   paths.
+- Full code and documentation review before 1.25.0 (findings and fixes in `REVIEW.md`):
+  tests grew from 1532 to 1898 Python and from 30 to 92 Node tests (new: MCP tool handlers
+  against a stubbed API, MCP re-login against a real HTTP server, translation placeholder
+  parity); `ruff` is pinned in `requirements-test.txt` to the CI version; `npm audit fix`
+  for the `hono` advisory; the deploy script no longer suggests that a reload picks up Python
+  changes; root probe scripts and their documentation corrected.
 
 ## [1.24.0] - 2026-10-16
 
@@ -831,6 +1044,8 @@ No GitHub release was published for this tag.
 
 - Initial release with lights, blinds and climate support.
 
+[Unreleased]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.25.0...HEAD
+[1.25.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.24.0...v1.25.0
 [1.24.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.23.0...v1.24.0
 [1.23.0]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.22.1...v1.23.0
 [1.22.1]: https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/compare/v1.22.0...v1.22.1

@@ -119,6 +119,12 @@ class EvonCameraRecordingCard extends HTMLElement {
     }
     // Reflect any already-active/incoming call the moment the popup opens.
     this._updateTalkButton();
+    // disconnectedCallback stopped the stopwatch; if the popup is reopened during
+    // a recording, `set hass` sees no new recording start, so resume it here.
+    const state = this._hass && this._config && this._hass.states[this._config.entity];
+    if (state && state.attributes.recording === true) {
+      this._startStopwatch(state.attributes.recording_duration || 0);
+    }
   }
 
   disconnectedCallback() {
@@ -265,8 +271,12 @@ class EvonCameraRecordingCard extends HTMLElement {
           path: url,
           expires: 300,
         });
+        // Another recording was clicked while this one was being signed: a late
+        // reply must not make that slot play this video.
+        if (this._expandedVideo !== url) return;
         this._resolvedUrl = signed.path;
       } catch (e) {
+        if (this._expandedVideo !== url) return;
         console.error("Failed to sign URL:", e);
         this._resolvedUrl = null;
       }
@@ -466,14 +476,20 @@ class EvonCameraRecordingCard extends HTMLElement {
   }
 }
 
-customElements.define("evon-camera-recording-card", EvonCameraRecordingCard);
+// Guarded like evon-live-clock: the resource can be loaded twice (e.g. two ?v=
+// URLs after a bump), and a second define() throws and aborts the script.
+if (!customElements.get("evon-camera-recording-card")) {
+  customElements.define("evon-camera-recording-card", EvonCameraRecordingCard);
+}
 
 window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "evon-camera-recording-card",
-  name: "Evon Camera Recording",
-  description: "Recording controls, history and an optional door-opener button for Evon cameras",
-});
+if (!window.customCards.some((c) => c.type === "evon-camera-recording-card")) {
+  window.customCards.push({
+    type: "evon-camera-recording-card",
+    name: "Evon Camera Recording",
+    description: "Recording controls, history and an optional door-opener button for Evon cameras",
+  });
+}
 
 // Overlay badge for a live camera feed that shows the CURRENTLY SHOWN frame's
 // capture time (24h HH:MM:SS) and its age ("Xs ago"), not the wall clock. It reads

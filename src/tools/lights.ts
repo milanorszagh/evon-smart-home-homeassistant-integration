@@ -4,7 +4,7 @@
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { apiRequest, callMethod } from "../api-client.js";
+import { apiRequest, callMethod, isHttpRejection } from "../api-client.js";
 import { DEVICE_CLASSES } from "../constants.js";
 import { getInstances, filterLightDevices, controlAllDevices, fetchLightsWithState, requireDevice } from "../helpers.js";
 import type { LightState } from "../types.js";
@@ -28,7 +28,7 @@ export function registerLightTools(server: McpServer): void {
     {
       light_id: z.string().describe("The light instance ID"),
       action: z.enum(["on", "off", "toggle", "brightness"]).describe("Action to perform"),
-      brightness: z.number().min(0).max(100).optional().describe("Brightness level (0-100)"),
+      brightness: z.number().int().min(0).max(100).optional().describe("Brightness level (0-100)"),
     },
     async ({ light_id, action, brightness }) => {
       const id = (await requireDevice(light_id, ["light"])).ID;
@@ -80,7 +80,14 @@ export function registerLightTools(server: McpServer): void {
           content: [{ type: "text", text: `Turned ${action} all lights (${DEVICE_CLASSES.LIGHT_ALL}.${groupMethod})` }],
         };
       } catch (error: unknown) {
-        // Controller without the group object (or an HTTP error): one call per light
+        // Fall back to one call per light only when the controller answered with an
+        // HTTP error (e.g. 404: no group object), i.e. it provably did not run the
+        // group command. After a timeout or connection error the command may already
+        // be executing (the controller works serially, AGENTS.md Note #6); re-sending
+        // every light would only pile onto the queue.
+        if (!isHttpRejection(error)) {
+          throw error;
+        }
         const errorMsg = error instanceof Error ? error.message : String(error);
         const instances = await getInstances();
         const lights = filterLightDevices(instances);

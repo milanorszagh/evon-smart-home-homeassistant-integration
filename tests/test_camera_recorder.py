@@ -25,6 +25,10 @@ def mock_hass():
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn, *args: fn(*args))
     hass.bus = MagicMock()
     hass.bus.async_fire = MagicMock()
+    # Like HomeAssistant.async_create_background_task: a real task (MEDIA-6).
+    hass.async_create_background_task = MagicMock(
+        side_effect=lambda target, name, eager_start=True: asyncio.get_running_loop().create_task(target, name=name)
+    )
     return hass
 
 
@@ -49,12 +53,38 @@ def recorder(mock_hass, mock_camera):
     return EvonCameraRecorder(mock_hass, mock_camera)
 
 
+@pytest.fixture(autouse=True)
+def _plenty_of_disk_space():
+    """Keep start-up checks independent of the test runner's real free space."""
+    with (
+        patch(
+            "custom_components.evon.camera_recorder._free_disk_bytes",
+            return_value=100 * 1024**3,
+        ),
+        patch(
+            "custom_components.evon.camera_recorder._recording_libraries_available",
+            return_value=True,
+        ),
+    ):
+        yield
+
+
+def _yielding_executor(hass):
+    """Make executor jobs yield to the event loop like a real executor does."""
+
+    async def _run(fn, *args):
+        await asyncio.sleep(0)
+        return fn(*args)
+
+    hass.async_add_executor_job = AsyncMock(side_effect=_run)
+
+
 def _make_finalize_mock(recorder_instance):
     """Create an AsyncMock for _finalize_recording that resets state to IDLE."""
     from custom_components.evon.camera_recorder import RecordingState
 
     async def _mock_finalize():
-        recorder_instance._frames = []
+        recorder_instance._frames.clear()
         recorder_instance._state = RecordingState.IDLE
         return None
 
@@ -142,6 +172,27 @@ class TestRecorderState:
             await recorder.async_start(max_duration=60)
         assert recorder.state == RecordingState.IDLE
 
+    @pytest.mark.asyncio
+    async def test_start_refused_without_pyav(self, recorder, mock_camera):
+        """Regression (MEDIA-5): without PyAV the whole recording was buffered in RAM
+        and only discarded at encode time. The start must fail instead."""
+        from homeassistant.exceptions import HomeAssistantError
+
+        from custom_components.evon.camera_recorder import RecordingState
+
+        with (
+            patch(
+                "custom_components.evon.camera_recorder._recording_libraries_available",
+                return_value=False,
+            ),
+            pytest.raises(HomeAssistantError) as exc_info,
+        ):
+            await recorder.async_start(max_duration=60)
+        assert exc_info.value.translation_key == "recording_libraries_missing"
+        assert recorder.state == RecordingState.IDLE
+        assert recorder._task is None
+        mock_camera.async_camera_image.assert_not_called()
+
     def test_free_disk_bytes_uses_nearest_existing_parent(self, tmp_path):
         from custom_components.evon.camera_recorder import _free_disk_bytes
 
@@ -161,6 +212,62 @@ class TestRecorderState:
             assert recorder.state == RecordingState.RECORDING
 
             await recorder.async_stop()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_starts_run_exactly_one_loop(self, recorder, mock_hass):
+        """Two overlapping starts (double click, automation + user) start one loop.
+
+        Regression (MEDIA-1): both calls passed the IDLE check before the awaited
+        disk-space check; the second overwrote ``_task`` and orphaned the first loop.
+        """
+        from custom_components.evon.camera_recorder import RecordingState
+
+        _yielding_executor(mock_hass)
+        loops_started = 0
+        release = asyncio.Event()
+
+        async def _fake_loop():
+            nonlocal loops_started
+            loops_started += 1
+            await release.wait()
+
+        with (
+            patch.object(recorder, "_recording_loop", side_effect=_fake_loop),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
+            await asyncio.gather(
+                recorder.async_start(max_duration=300),
+                recorder.async_start(max_duration=300),
+            )
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert loops_started == 1
+            assert recorder.state == RecordingState.RECORDING
+            await recorder.async_stop()
+            assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_stop_during_start_prevents_the_recording(self, recorder, mock_hass):
+        """A stop that arrives while the start is still checking must not be lost."""
+        from custom_components.evon.camera_recorder import RecordingState
+
+        _yielding_executor(mock_hass)
+        loops_started = 0
+
+        async def _fake_loop():
+            nonlocal loops_started
+            loops_started += 1
+
+        with patch.object(recorder, "_recording_loop", side_effect=_fake_loop):
+            start = asyncio.ensure_future(recorder.async_start(max_duration=300))
+            await asyncio.sleep(0)  # start is now inside the disk-space check
+            assert await recorder.async_stop() is None
+            await start
+            for _ in range(3):
+                await asyncio.sleep(0)
+
+        assert loops_started == 0
+        assert recorder.state == RecordingState.IDLE
 
 
 class TestRecordingDuration:
@@ -183,65 +290,242 @@ class TestRecordingDuration:
             await recorder.async_stop()
 
     @pytest.mark.asyncio
-    async def test_max_duration_enforcement(self, recorder, mock_camera):
-        """Test recording stops when max duration is reached."""
-        # Use a very short max duration
-        # Mock the camera to return valid JPEG-like image quickly
-        small_jpeg = _create_test_jpeg()
-        mock_camera.async_camera_image = AsyncMock(return_value=small_jpeg)
+    async def test_max_duration_enforcement(self, recorder, mock_camera, mock_hass, tmp_path):
+        """The time limit stops the loop and finalizes through the real path."""
+        from custom_components.evon.camera_recorder import RecordingState
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
-            await recorder.async_start(max_duration=1)
-            # Wait for the recording loop to stop due to max duration
-            await asyncio.sleep(2.0)
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        mock_camera.async_camera_image = AsyncMock(return_value=_create_test_jpeg())
 
-            from custom_components.evon.camera_recorder import RecordingState
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=_fake_encode),
+        ):
+            await recorder.async_start(max_duration=0.05)
+            await asyncio.wait_for(recorder._task, timeout=5)
 
-            # Should have auto-stopped
-            assert recorder.state == RecordingState.IDLE
+        assert recorder.state == RecordingState.IDLE
+
+
+def _fake_encode(mp4_path: Path) -> None:
+    """Stand-in for the PyAV encoder (not installed in the test venv)."""
+    mp4_path.parent.mkdir(parents=True, exist_ok=True)
+    mp4_path.write_bytes(b"fake mp4")
+
+
+def _is_file(path: Path) -> bool:
+    return path.is_file()
+
+
+def _finished_events(mock_hass) -> list[dict]:
+    return [c.args[1] for c in mock_hass.bus.async_fire.call_args_list if c.args[0] == "evon_recording_finished"]
+
+
+class TestAutoStop:
+    """The max-duration auto-stop and the evon_recording_finished event (MEDIA-2)."""
+
+    async def _run_until_auto_stop(self, recorder, mock_hass, tmp_path, encode, image):
+        recorder._camera.async_camera_image = AsyncMock(return_value=image)
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        # A previous recording exists; the event must never report it again.
+        recorder._last_recording_path = str(tmp_path / "evon_recordings" / "Test_Camera_20200101_000000.mp4")
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=encode),
+        ):
+            await recorder.async_start(max_duration=0.05)
+            await asyncio.wait_for(recorder._task, timeout=5)
+
+    @pytest.mark.asyncio
+    async def test_event_reports_the_new_recording(self, recorder, mock_hass, tmp_path):
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _fake_encode, _create_test_jpeg())
+
+        events = _finished_events(mock_hass)
+        assert len(events) == 1
+        path = Path(events[0]["path"])
+        assert _is_file(path)
+        assert path.name != "Test_Camera_20200101_000000.mp4"
+        assert path.name.startswith("Test_Camera_")
+        assert events[0]["frames"] >= 1
+        assert recorder.last_recording_path == str(path)
+        # MEDIA-17: the camera state (recording: false, new list) is written at once.
+        recorder._camera.async_write_ha_state.assert_called()
+        assert recorder.get_recent_recordings()[0]["filename"] == path.name
+
+    @pytest.mark.asyncio
+    async def test_no_event_when_encoding_fails(self, recorder, mock_hass, tmp_path):
+        from homeassistant.exceptions import HomeAssistantError
+
+        def _broken_encode(mp4_path):
+            raise HomeAssistantError("encoder broke")
+
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _broken_encode, _create_test_jpeg())
+
+        assert _finished_events(mock_hass) == []
+
+    @pytest.mark.asyncio
+    async def test_no_event_when_no_frames_were_captured(self, recorder, mock_hass, tmp_path):
+        await self._run_until_auto_stop(recorder, mock_hass, tmp_path, _fake_encode, None)
+
+        assert _finished_events(mock_hass) == []
+
+
+class TestShutdown:
+    """HA shutdown must save a running recording, not drop it (MEDIA-6).
+
+    HA does not unload config entries at shutdown; it cancels background tasks
+    (the capture loop) and then fires EVENT_HOMEASSISTANT_STOP, whose listener
+    calls ``async_shutdown()`` on every recorder.
+    """
+
+    @pytest.mark.asyncio
+    async def test_capture_loop_is_a_tracked_background_task(self, recorder, mock_hass):
+        await recorder.async_start(max_duration=300)
+        try:
+            mock_hass.async_create_background_task.assert_called_once()
+            assert "evon" in mock_hass.async_create_background_task.call_args.kwargs["name"]
+            assert recorder._task is not None
+        finally:
+            with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
+                await recorder.async_stop()
+
+    @pytest.mark.asyncio
+    async def test_shutdown_saves_the_running_recording(self, recorder, mock_hass, tmp_path):
+        from custom_components.evon.camera_recorder import RecordingState
+
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        recorder._camera.async_camera_image = AsyncMock(return_value=_create_test_jpeg())
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.01),
+            patch.object(recorder, "_encode_mp4", side_effect=_fake_encode),
+        ):
+            await recorder.async_start(max_duration=300)
+            await asyncio.sleep(0.05)  # capture a few frames
+            # HA cancels every background task before EVENT_HOMEASSISTANT_STOP.
+            recorder._task.cancel()
+            await asyncio.gather(recorder._task, return_exceptions=True)
+            assert recorder.state == RecordingState.RECORDING
+
+            path = await recorder.async_shutdown()
+
+        assert path is not None
+        assert _is_file(Path(path))
+        assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_shutdown_waits_for_an_encode_already_running(self, recorder, mock_hass, tmp_path):
+        """An auto-stop encode interrupted by HA cancelling the loop still finishes."""
+        from custom_components.evon.camera_recorder import RecordingState
+
+        mock_hass.config.media_dirs = {"local": str(tmp_path)}
+        recorder._frames.append((_create_test_jpeg(), datetime.now()))
+        recorder._state = RecordingState.RECORDING
+        recorder._recording_start = datetime.now()
+
+        release = asyncio.Event()
+        frames_seen_by_encoder: list[int] = []
+
+        async def _executor(fn, *args):
+            if fn == recorder._encode_mp4:
+                await release.wait()  # the encode is "running in the executor"
+                frames_seen_by_encoder.append(len(recorder._frames))
+            return fn(*args)
+
+        mock_hass.async_add_executor_job = AsyncMock(side_effect=_executor)
+        with patch.object(recorder, "_encode_mp4", side_effect=_fake_encode):
+            caller = asyncio.ensure_future(recorder._finalize_recording())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert recorder.state == RecordingState.PROCESSING
+            caller.cancel()  # HA cancels the capture loop that ran the auto-stop
+            await asyncio.gather(caller, return_exceptions=True)
+            assert recorder.state == RecordingState.PROCESSING  # encode not aborted
+
+            shutdown = asyncio.ensure_future(recorder.async_shutdown())
+            await asyncio.sleep(0)
+            release.set()
+            path = await shutdown
+
+        assert frames_seen_by_encoder == [1]  # frames were not cleared mid-encode
+        assert path is not None
+        assert _is_file(Path(path))
+        assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_shutdown_during_start_cancels_the_start(self, recorder, mock_hass):
+        from custom_components.evon.camera_recorder import RecordingState
+
+        _yielding_executor(mock_hass)
+        with patch.object(recorder, "_recording_loop", new=AsyncMock()) as loop:
+            start = asyncio.ensure_future(recorder.async_start(max_duration=300))
+            await asyncio.sleep(0)
+            assert recorder.state == RecordingState.STARTING
+            assert await recorder.async_shutdown() is None
+            await start
+
+        loop.assert_not_called()
+        assert recorder.state == RecordingState.IDLE
+
+    @pytest.mark.asyncio
+    async def test_shutdown_when_idle_is_a_no_op(self, recorder):
+        assert await recorder.async_shutdown() is None
 
 
 class TestFrameCapture:
-    """Test frame capture during recording."""
+    """Test frame capture during recording (frame pacing shortened, no real waits)."""
 
     @pytest.mark.asyncio
     async def test_frames_captured(self, recorder, mock_camera):
-        """Test frames are captured during recording."""
+        """Every image the camera returns is buffered with a timestamp."""
         small_jpeg = _create_test_jpeg()
-        mock_camera.async_camera_image = AsyncMock(return_value=small_jpeg)
+        calls = 0
+        blocked = asyncio.Event()
+        parked = asyncio.Event()
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
+        async def three_images(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 3:
+                parked.set()
+                await blocked.wait()  # park the loop after three frames
+            return small_jpeg
+
+        mock_camera.async_camera_image = three_images
+
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.001),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
             await recorder.async_start(max_duration=300)
-            # Wait for at least one frame capture
-            await asyncio.sleep(0.8)
-
-            # Should have captured at least one frame
-            assert len(recorder._frames) >= 1
-
+            await asyncio.wait_for(parked.wait(), timeout=5)
+            assert [frame for frame, _ in recorder._frames] == [small_jpeg] * 3
             await recorder.async_stop()
 
     @pytest.mark.asyncio
     async def test_none_frames_skipped(self, recorder, mock_camera):
-        """Test None image responses are skipped."""
-        call_count = 0
+        """None image responses are not buffered."""
+        calls = 0
+        blocked = asyncio.Event()
+        parked = asyncio.Event()
 
         async def alternating_image(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count % 2 == 0:
-                return None
-            return _create_test_jpeg()
+            nonlocal calls
+            calls += 1
+            if calls > 6:
+                parked.set()
+                await blocked.wait()
+            return None if calls % 2 == 0 else _create_test_jpeg()
 
         mock_camera.async_camera_image = alternating_image
 
-        with patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)):
+        with (
+            patch("custom_components.evon.camera_recorder._MIN_FRAME_INTERVAL", 0.001),
+            patch.object(recorder, "_finalize_recording", side_effect=_make_finalize_mock(recorder)),
+        ):
             await recorder.async_start(max_duration=300)
-            await asyncio.sleep(1.5)
-
-            # All frames should be valid (None responses skipped)
-            for frame_bytes, _ in recorder._frames:
-                assert frame_bytes is not None
-
+            await asyncio.wait_for(parked.wait(), timeout=5)
+            assert len(recorder._frames) == 3
+            assert all(frame is not None for frame, _ in recorder._frames)
             await recorder.async_stop()
 
 
@@ -599,7 +883,7 @@ class TestRecordingsCache:
 @pytest.mark.asyncio
 async def test_recording_switch_setup(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test recording switch entity is created for cameras."""
-    if not pytest.importorskip("pytest_homeassistant_custom_component", reason="Needs HA test framework"):
+    if not pytest.importorskip("pytest_homeassistant", reason="Needs HA test framework"):
         return
 
     mock_config_entry_v2.add_to_hass(hass)

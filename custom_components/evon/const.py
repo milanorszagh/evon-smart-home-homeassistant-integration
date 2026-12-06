@@ -92,6 +92,7 @@ EVON_CLASS_SECURITY_DOOR = "Security.Door"
 EVON_CLASS_INTERCOM_2N = "Security.Intercom.2N.Intercom2N"
 EVON_CLASS_INTERCOM_2N_CAM = "Security.Intercom.2N.Intercom2NCam"
 EVON_CLASS_WEATHER_PROXY = "Weather.ProxyStation"  # Weather station, read via the Home Connect proxy (poll-only)
+EVON_CLASS_WEATHER_STATION = "Apps.WeatherStation"  # Weather station wired to this controller (poll-only)
 EVON_CLASS_HOME_CONNECT = "Rest.evonHomeConnect.evonHomeConnect"  # Home Connect proxy to a shared controller
 
 # Entity type keys (used in coordinator.data dictionary)
@@ -132,12 +133,16 @@ DEFAULT_DEBUG_COORDINATOR = False
 # Repair issue IDs
 REPAIR_CONNECTION_FAILED = "connection_failed"
 REPAIR_STALE_ENTITIES_CLEANED = "stale_entities_cleaned"
-REPAIR_CONFIG_MIGRATION = "config_migration_failed"
 REPAIR_RELAY_MIGRATED = "relay_migrated_to_light"
 REPAIR_WEBSOCKET_DISCONNECTED = "websocket_disconnected"
 
 # Connection failure threshold before creating repair
 CONNECTION_FAILURE_THRESHOLD = 3
+
+# Seconds without fresh data (no successful poll, no connected WebSocket) after
+# which a failing poll stops serving the cached data and entities turn unavailable.
+# Also the age after which a weather station that keeps failing to read is dropped.
+STALE_DATA_UNAVAILABLE_AFTER = 600
 
 # Energy statistics consecutive failure threshold before escalating log level
 ENERGY_STATS_FAILURE_LOG_THRESHOLD = 3
@@ -176,6 +181,9 @@ DEFAULT_HTTP_ONLY = False  # WebSocket is enabled by default (recommended)
 DEFAULT_WS_RECONNECT_DELAY = 5  # Initial reconnect delay in seconds
 WS_RECONNECT_JITTER = 0.25  # Jitter factor for reconnect delays (0.0 to 1.0)
 WS_RECONNECT_MAX_DELAY = 300  # Maximum reconnect delay in seconds
+WS_CONNECT_TIMEOUT = 15  # Upper bound for the WebSocket opening handshake (ws_connect); the session default is 300 s
+WS_CLOSE_TIMEOUT = 10  # Seconds to wait for the server's CLOSE reply when closing the WebSocket
+WS_STABLE_CONNECTION_SECONDS = 60  # A connection that lasted this long resets the reconnect backoff when it drops
 WS_PROTOCOL = "echo-protocol"  # WebSocket sub-protocol
 WS_POLL_INTERVAL = 120  # Safety net poll interval when WebSocket connected (seconds); each poll saturates the controller for ~5 s, see AGENTS.md → Note #7
 WEATHER_POLL_INTERVAL = 30  # Seconds between weather-station reads (own timer, independent of the device poll)
@@ -232,6 +240,8 @@ MIN_RECORDING_DURATION = 30  # seconds
 MAX_RECORDING_DURATION = 3600  # seconds (1 hour)
 MAX_RECORDING_FRAMES = 7200  # Cap frame buffer (1hr at 2fps)
 MIN_RECORDING_FREE_DISK_BYTES = 1024**3  # refuse to start a recording with < 1 GiB free
+# On HA shutdown, wait at most this long for active recordings to encode and save (MEDIA-6)
+RECORDING_SHUTDOWN_TIMEOUT = 20  # seconds
 RECORDING_MEDIA_DIR = "evon_recordings"
 RECORDING_OUTPUT_MP4 = "mp4"
 RECORDING_OUTPUT_MP4_AND_FRAMES = "mp4_and_frames"

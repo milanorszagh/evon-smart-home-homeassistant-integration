@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -133,10 +134,21 @@ class TestCoverPositionConversion:
         cover = _make_cover(None)
         assert cover.current_cover_position is None
 
-    def test_position_default_when_key_missing(self):
+    def test_position_unknown_when_key_missing(self):
+        # COORD-16: a missing position is unknown, not "fully open"
         cover = _make_cover({"angle": 0})
-        # Default position is 0, so HA position = 100 - 0 = 100
-        assert cover.current_cover_position == 100
+        assert cover.current_cover_position is None
+
+    def test_position_unknown_when_none(self):
+        cover = _make_cover({"position": None, "angle": 0})
+        assert cover.current_cover_position is None
+        assert cover.is_closed is None
+        assert cover.extra_state_attributes["evon_position"] is None
+
+    def test_init_with_unknown_position_does_not_cache_it(self):
+        cover = _make_cover({"position": None, "angle": 10})
+        cover._api.update_blind_position.assert_called_once_with("blind_1", None)
+        cover._api.update_blind_angle.assert_called_once_with("blind_1", 10)
 
 
 # ---------------------------------------------------------------------------
@@ -305,12 +317,61 @@ class TestCoverHandleCoordinatorUpdate:
         api = MagicMock()
         cover = EvonCover(coordinator, "blind_1", "Test Blind", "", entry, api)
 
+        cover.async_write_ha_state = MagicMock()
         for attr, val in optimistic.items():
             setattr(cover, attr, val)
 
         coordinator.get_entity_data.return_value = update_data
         cover._handle_coordinator_update()
         return cover
+
+    def test_unknown_position_does_not_confirm_optimistic_position(self):
+        """COORD-16: position None neither raises nor confirms; the cache is dropped."""
+        ts = time.monotonic() - 60
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": ts},
+            {"position": None, "angle": 0, "is_moving": False},
+        )
+        assert cover._optimistic_position == 50
+        cover._api.update_blind_position.assert_called_with("blind_1", None)
+
+    def test_unconfirmed_value_inside_quiesce_suppresses_write(self):
+        """A fresh timestamp (inside the 5 s quiesce) with a mismatching report keeps
+        the optimistic value and skips the state write (TQ-CTRL-10)."""
+        ts = time.monotonic()
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": ts},
+            {"position": 20, "angle": 0},
+        )
+        assert cover._optimistic_position == 50
+        assert cover._optimistic_state_set_at == ts
+        cover.async_write_ha_state.assert_not_called()
+
+    def test_confirming_value_inside_quiesce_writes_state(self):
+        """A confirming report lifts the entity out of quiesce at once."""
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {"_optimistic_position": 50, "_optimistic_state_set_at": time.monotonic()},
+            {"position": 50, "angle": 0},
+        )
+        assert cover._optimistic_state_set_at is None
+        cover.async_write_ha_state.assert_called_once()
+
+    def test_unconfirmed_value_after_quiesce_writes_state(self):
+        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
+
+        cover = self._make_and_update(
+            {"position": 0, "angle": 0},
+            {
+                "_optimistic_position": 50,
+                "_optimistic_state_set_at": time.monotonic() - POST_COMMAND_QUIESCE_PERIOD - 1,
+            },
+            {"position": 20, "angle": 0},
+        )
+        assert cover._optimistic_position == 50
+        cover.async_write_ha_state.assert_called_once()
 
     def test_clears_position_within_tolerance(self):
         # Optimistic HA 50.  Evon 51 -> HA 49.  |49-50|=1 <= 2 -> cleared

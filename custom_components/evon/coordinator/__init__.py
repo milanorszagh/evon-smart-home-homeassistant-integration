@@ -22,7 +22,15 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from ..api import EvonApi, EvonApiError, EvonAuthError, EvonRateLimitError, validate_instance_id
+from ..api import (
+    EvonApi,
+    EvonApiError,
+    EvonAuthError,
+    EvonConnectionError,
+    EvonForbiddenError,
+    EvonRateLimitError,
+    validate_instance_id,
+)
 from ..const import (
     CONF_WEATHER_HOME_CONNECT_ID,
     CONF_WEATHER_STATION_ID,
@@ -49,11 +57,12 @@ from ..const import (
     POLL_DETAIL_MAX_IN_FLIGHT,
     REPAIR_CONNECTION_FAILED,
     REPAIR_WEBSOCKET_DISCONNECTED,
+    STALE_DATA_UNAVAILABLE_AFTER,
     WEATHER_POLL_INTERVAL,
     WEATHER_REDISCOVERY_INTERVAL,
     WS_POLL_INTERVAL,
 )
-from ..ws_mappings import get_entity_type, get_ws_mapped_keys
+from ..ws_mappings import CLASS_TO_TYPE, get_entity_type, get_ws_mapped_keys, ws_to_coordinator_data
 from .button_press import ButtonPressDetector
 from .processors import (
     process_air_quality,
@@ -72,7 +81,11 @@ from .processors import (
     process_valves,
     process_weather_stations,
 )
-from .processors.weather import find_home_connect_instances, find_weather_stations_in
+from .processors.weather import (
+    find_home_connect_instances,
+    find_local_weather_stations,
+    find_weather_stations_in,
+)
 
 if TYPE_CHECKING:
     from ..ws_client import EvonWsClient
@@ -81,6 +94,11 @@ _LOGGER = logging.getLogger(__name__)
 
 
 SEASON_MODE_INSTANCE_ID = "Base.ehThermostat"
+
+# Entity types a WebSocket event can belong to, in a fixed order (CLASS_TO_TYPE
+# order, duplicates removed) so the lookup in _handle_ws_values_changed is
+# deterministic and not rebuilt on every event.
+_WS_ENTITY_TYPES: tuple[str, ...] = tuple(dict.fromkeys(CLASS_TO_TYPE.values()))
 
 
 def select_instances_for_detail_fetch(instances: list[dict[str, Any]]) -> list[str]:
@@ -140,6 +158,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._consecutive_failures = 0
         self._repair_created = False
         self._last_successful_data: dict[str, Any] | None = None
+        # time.monotonic() up to which _last_successful_data is known to be fresh:
+        # the last successful poll, or the last moment the WebSocket was connected
+        # (its pushes keep the data current). A failing poll serves the cache only
+        # while this is younger than STALE_DATA_UNAVAILABLE_AFTER.
+        self._data_fresh_at: float | None = None
         self._base_scan_interval = scan_interval
 
         # Energy statistics failure tracking
@@ -175,11 +198,13 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # Setup uses this to avoid deleting entities that are only transiently
         # missing (see _async_cleanup_stale_entities).
         self._last_poll_had_partial_failures = False
-        # Discovered weather-station sources: list of (home_connect_id, station_id,
-        # name). None = not yet discovered; re-discovered while empty so a station
-        # that appears later is picked up (the heavy proxy listing only runs when a
-        # Home Connect instance exists). Poll-only, read via the Home Connect proxy.
-        self._weather_sources: list[tuple[str, str, str | None]] | None = None
+        # Discovered weather-station sources: list of dicts
+        # {"station_id", "name", "home_connect_id", "proxied"}; home_connect_id is
+        # None for a station wired to this controller (plain instance GET) and set
+        # for one read through a Home Connect proxy. None = not yet discovered;
+        # re-discovered while empty so a station that appears later is picked up.
+        # Poll-only in both cases.
+        self._weather_sources: list[dict[str, Any]] | None = None
         # time.monotonic() of the last auto-discovery; an empty result is retried
         # only after WEATHER_REDISCOVERY_INTERVAL (the discovery lists the shared
         # controller's whole instance tree through the proxy).
@@ -192,6 +217,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # poll reads it inline only until the first result exists and otherwise
         # reuses this list, so the proxy is not called twice per cycle.
         self._weather_stations: list[dict[str, Any]] | None = None
+        # Station id -> time.monotonic() of its last successful read. A station
+        # whose reads keep failing is carried over only for STALE_DATA_UNAVAILABLE_AFTER.
+        self._weather_read_at: dict[str, float] = {}
         self._weather_poll_unsub: CALLBACK_TYPE | None = None
         self._weather_poll_running = False
         # Safety-net poll statistics, exposed on the WebSocket status sensor so
@@ -267,34 +295,66 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             instance_ids_to_fetch = select_instances_for_detail_fetch(instances)
             detail_semaphore = asyncio.Semaphore(POLL_DETAIL_MAX_IN_FLIGHT)
 
+            auth_errors: list[EvonAuthError] = []
+
             async def _safe_get_instance(iid: str) -> tuple[str, dict[str, Any] | None]:
                 async with detail_semaphore:
                     try:
                         return iid, await self.api.get_instance(iid)
+                    except EvonForbiddenError as err:
+                        # No read permission on this one object: a per-instance
+                        # miss. Reauth cannot fix it and would loop every poll.
+                        _LOGGER.warning("No permission to read instance %s: %s", iid, err)
+                        return iid, None
+                    except EvonAuthError as err:
+                        # Not a per-instance miss: re-raised after the gather so
+                        # it reaches reauth (or the rate-limit cache path).
+                        auth_errors.append(err)
+                        return iid, None
                     except EvonApiError as err:
                         _LOGGER.warning("Failed to fetch instance %s: %s", iid, err)
                         return iid, None
 
             results = await asyncio.gather(*[_safe_get_instance(iid) for iid in instance_ids_to_fetch])
             self.last_poll_instances_fetched = len(instance_ids_to_fetch)
+            # A credential failure wins over a rate limit (which is transient).
+            for auth_err in auth_errors:
+                if not isinstance(auth_err, EvonRateLimitError):
+                    raise auth_err
+            if auth_errors:
+                raise auth_errors[0]
             instance_details: dict[str, dict[str, Any]] = {
                 iid: details for iid, details in results if details is not None
             }
+            failed_ids = {iid for iid, details in results if details is None}
+            if failed_ids and not instance_details:
+                # Every detail GET failed (overloaded controller): a failed poll,
+                # not a success with empty entity lists that would overwrite the
+                # cached data and clear the failure counter.
+                raise EvonConnectionError(f"All {len(failed_ids)} instance detail requests failed")
             # Record whether any instance was dropped by a transient fetch error.
             # Setup uses this to avoid removing entities that are only transiently
             # missing (see _async_cleanup_stale_entities).
-            self._last_poll_had_partial_failures = any(details is None for _, details in results)
+            self._last_poll_had_partial_failures = bool(failed_ids)
 
-            # Weather stations live on a shared controller, read via the Home
-            # Connect proxy (poll-only; not in the apartment instance list). Read
-            # inline only for the first result; afterwards the weather timer
-            # (async_start_weather_polling) keeps self._weather_stations fresh.
+            # Weather stations are poll-only: a local one (Apps.WeatherStation) is
+            # read with a plain instance GET, a proxy one (Weather.ProxyStation)
+            # through the Home Connect proxy. Read inline only for the first result;
+            # afterwards the weather timer (async_start_weather_polling) keeps
+            # self._weather_stations fresh.
             if self._weather_stations is None:
                 self._weather_stations = process_weather_stations(await self._poll_weather_stations())
 
             # Extract season mode from prefetched data
             thermostat_details = instance_details.get(SEASON_MODE_INSTANCE_ID, {})
-            season_mode = self._extract_season_mode(thermostat_details)
+            if not thermostat_details and self.data is not None:
+                # Transient miss (failed GET): keep the known season instead of
+                # flipping the house to heating and recomputing every climate's
+                # setpoints with heating values. Heating is the first-poll default.
+                season_mode = bool(self.data.get("season_mode", False))
+                _LOGGER.warning("No thermostat data in this poll, keeping the previous season mode")
+            else:
+                season_mode = self._extract_season_mode(thermostat_details)
 
             # Process all device types (synchronous - just dict lookups now)
             lights = process_lights(instance_details, instances, self._get_room_name)
@@ -369,6 +429,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # The weather timer may have stored newer station data during the
             # awaits above; use the latest so this poll does not overwrite it.
             result[ENTITY_TYPE_WEATHER] = self._weather_stations or []
+            self._carry_over_failed_instances(result, failed_ids)
             self._record_poll_corrections(result, poll_start_time)
             self._merge_ws_updates_into_poll_result(result, poll_start_time)
 
@@ -384,6 +445,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Cache successful data for use during transient failures
             self._last_successful_data = result
+            self._data_fresh_at = time.monotonic()
 
             # Import energy statistics for smart meters (backfill historical data).
             # force=False so the MIN_IMPORT_INTERVAL (1h) rate limit applies: the
@@ -437,6 +499,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.hass,
                 DOMAIN,
                 f"{REPAIR_CONNECTION_FAILED}_{self.config_entry.entry_id}",
+                config_entry_id=self.config_entry.entry_id,
                 is_fixable=False,
                 is_persistent=True,
                 severity=ir.IssueSeverity.ERROR,
@@ -452,23 +515,25 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._consecutive_failures,
             )
 
-        # Return cached data for transient failures to keep entities available
-        # Only raise UpdateFailed after threshold is reached AND no cached data
-        if self._consecutive_failures < CONNECTION_FAILURE_THRESHOLD and self._last_successful_data:
-            _LOGGER.info(
-                "Returning cached data due to transient API failure (failure %d/%d)",
-                self._consecutive_failures,
-                CONNECTION_FAILURE_THRESHOLD,
-            )
-            return self._last_successful_data
-
-        # Even after threshold, prefer cached data over unavailable entities
         if self._last_successful_data:
+            if self._ws_connected:
+                # The WebSocket pushes keep the cached data current.
+                self._data_fresh_at = time.monotonic()
+            stale_for = time.monotonic() - self._data_fresh_at if self._data_fresh_at is not None else 0.0
+            if stale_for < STALE_DATA_UNAVAILABLE_AFTER:
+                # Transient failure: keep entities available on the cached data.
+                _LOGGER.info(
+                    "Returning cached data after API failure %d (no fresh data for %.0f s)",
+                    self._consecutive_failures,
+                    stale_for,
+                )
+                return self._last_successful_data
             _LOGGER.warning(
-                "Returning stale cached data after %d consecutive failures",
-                self._consecutive_failures,
+                "No successful poll for %.0f s (limit %d s); marking Evon entities unavailable",
+                stale_for,
+                STALE_DATA_UNAVAILABLE_AFTER,
             )
-            return self._last_successful_data
+            raise UpdateFailed(f"Evon unreachable for {stale_for:.0f} s: {err}") from err
 
         # No cached data available - entities will become unavailable
         raise UpdateFailed(f"Error communicating with Evon API: {err}") from err
@@ -482,22 +547,44 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.warning("Failed to fetch rooms, area sync disabled for this update")
             self._rooms_cache = {}
 
-    async def _discover_weather_sources(self) -> list[tuple[str, str, str | None]]:
-        """Discover weather stations reachable via a Home Connect proxy.
+    async def _discover_weather_sources(self) -> list[dict[str, Any]]:
+        """Discover weather stations: local instances plus proxy stations.
 
-        Weather stations live on a shared controller and are read through the
-        apartment's Home Connect proxy. Result is cached in ``_weather_sources``.
-        A cached non-empty list is reused; an empty result (no station yet, or the
-        proxy failed) is re-discovered after ``WEATHER_REDISCOVERY_INTERVAL`` so a
-        station that appears later is picked up without listing the shared
-        controller on every poll (the platforms add entities for new stations).
-        The two options
-        (``CONF_WEATHER_HOME_CONNECT_ID`` / ``CONF_WEATHER_STATION_ID``), when both
-        set, bypass auto-discovery entirely.
+        Two shapes exist (see ``processors.weather``):
+
+        * ``Apps.WeatherStation`` — wired to this controller, part of the
+          apartment's own instance list. Cheap to find (no extra request), read
+          with a plain instance GET, so it is always re-discovered from the cached
+          instance list.
+        * ``Weather.ProxyStation`` — on a shared (building) controller, read through
+          the apartment's Home Connect proxy. Auto-discovery lists the shared
+          controller's whole instance tree, so an empty result is retried only
+          after ``WEATHER_REDISCOVERY_INTERVAL``. The two options
+          (``CONF_WEATHER_HOME_CONNECT_ID`` / ``CONF_WEATHER_STATION_ID``), when
+          both set, bypass proxy auto-discovery entirely.
 
         Returns:
-            List of (home_connect_id, station_id, name) tuples (name may be None
-            for an options override; the processor falls back to the polled Name).
+            List of {"station_id", "name", "home_connect_id", "proxied"} dicts;
+            ``home_connect_id`` is None for a local station, ``name`` may be None
+            for an options override (the processor falls back to the polled Name).
+        """
+        sources: list[dict[str, Any]] = [
+            {
+                "station_id": station["id"],
+                "name": station["name"],
+                "home_connect_id": None,
+                "proxied": False,
+            }
+            for station in find_local_weather_stations(self._instances_cache or [])
+        ]
+        sources.extend(await self._discover_proxy_weather_sources())
+        return sources
+
+    async def _discover_proxy_weather_sources(self) -> list[dict[str, Any]]:
+        """Discover proxy weather stations; cached, with a back-off while empty.
+
+        Returns:
+            List of {"station_id", "name", "home_connect_id", "proxied": True} dicts.
         """
         if self._weather_sources:
             return self._weather_sources
@@ -519,7 +606,14 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     )
                 self._weather_sources = []
                 return self._weather_sources
-            self._weather_sources = [(hc_override, station_override, None)]
+            self._weather_sources = [
+                {
+                    "station_id": station_override,
+                    "name": None,
+                    "home_connect_id": hc_override,
+                    "proxied": True,
+                }
+            ]
             _LOGGER.debug(
                 "Weather station source from options: proxy=%s station=%s",
                 hc_override,
@@ -540,7 +634,7 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return self._weather_sources  # empty, retried after the back-off
         self._weather_discovered_at = time.monotonic()
 
-        sources: list[tuple[str, str, str | None]] = []
+        sources: list[dict[str, Any]] = []
         for proxy in proxies:
             hc_id = proxy["id"]
             try:
@@ -557,7 +651,14 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 except TypeError, ValueError:
                     _LOGGER.debug("Skipping weather station with invalid id %r", station_id)
                     continue
-                sources.append((hc_id, station_id, station.get("name")))
+                sources.append(
+                    {
+                        "station_id": station_id,
+                        "name": station.get("name"),
+                        "home_connect_id": hc_id,
+                        "proxied": True,
+                    }
+                )
 
         self._weather_sources = sources
         if sources:
@@ -594,6 +695,24 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         data = self.data
         if not data:
             return
+        # A station whose read failed this tick keeps its previous reading
+        # instead of blanking all its entities for 30 s (recorded as gaps) — but
+        # only for STALE_DATA_UNAVAILABLE_AFTER; then its entities go unavailable.
+        fresh_ids = {s["id"] for s in stations if s and "id" in s}
+        # Known stations = proxy sources (cached dicts) plus local stations, which
+        # are re-derived from the instance cache every tick and are not stored in
+        # self._weather_sources. Both shapes get the stale carry-over below.
+        known_ids = {source["station_id"] for source in self._weather_sources or []}
+        known_ids.update(station["id"] for station in find_local_weather_stations(self._instances_cache or []))
+        now = time.monotonic()
+        stations = stations + [
+            previous
+            for previous in self._weather_stations or []
+            if previous
+            and previous.get("id") in known_ids
+            and previous["id"] not in fresh_ids
+            and now - self._weather_read_at.get(previous["id"], now) < STALE_DATA_UNAVAILABLE_AFTER
+        ]
         self._weather_stations = stations
         # Same pattern as a WebSocket update: replace the list, update the index,
         # notify listeners — without async_set_updated_data, which would reset
@@ -613,27 +732,41 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await super().async_shutdown()
 
     async def _poll_weather_stations(self) -> list[dict[str, Any]]:
-        """Poll each discovered weather station through its Home Connect proxy.
+        """Poll each discovered weather station.
+
+        A local station (``Apps.WeatherStation``) is read with a plain instance
+        GET; a proxy station goes through its Home Connect proxy.
 
         Returns:
-            Raw ``[{"id", "name", "data"}]`` list for ``process_weather_stations``;
-            empty when there are no weather stations. Per-station failures are
-            tolerated so one unreachable station never fails the whole poll.
+            Raw ``[{"id", "name", "data", "proxied"}]`` list for
+            ``process_weather_stations``; empty when there are no weather stations.
+            Per-station failures are tolerated so one unreachable station never
+            fails the whole poll.
         """
         sources = await self._discover_weather_sources()
         if not sources:
             return []
 
-        async def _fetch(source: tuple[str, str, str | None]) -> dict[str, Any] | None:
-            hc_id, station_id, name = source
+        async def _fetch(source: dict[str, Any]) -> dict[str, Any] | None:
+            station_id = source["station_id"]
+            hc_id = source["home_connect_id"]
             try:
-                data = await self.api.get_via_home_connect(hc_id, f"/instances/{station_id}")
+                if hc_id is None:
+                    data = await self.api.get_instance(station_id)
+                else:
+                    data = await self.api.get_via_home_connect(hc_id, f"/instances/{station_id}")
             except Exception as err:  # tolerate per-station failures
                 _LOGGER.debug("Weather station %s poll failed: %s", station_id, err)
                 return None
             if not isinstance(data, dict):
                 return None
-            return {"id": station_id, "name": name, "data": data}
+            self._weather_read_at[station_id] = time.monotonic()
+            return {
+                "id": station_id,
+                "name": source.get("name"),
+                "data": data,
+                "proxied": source.get("proxied", True),
+            }
 
         results = await asyncio.gather(*[_fetch(src) for src in sources])
         return [r for r in results if r is not None]
@@ -686,6 +819,24 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if entity and "id" in entity:
                         index[(entity_type, entity["id"])] = entity
         self._data_index = index
+
+    def _carry_over_failed_instances(self, result: dict[str, Any], failed_ids: set[str]) -> None:
+        """Keep the previous entity dict for instances whose detail GET failed.
+
+        The processors skip an instance without details, so without this one
+        transient error made the entity ``unknown`` until the next poll and its
+        WS events were dropped as "unknown instance" in the meantime.
+        """
+        if not failed_ids:
+            return
+        for (entity_type, instance_id), previous in self._data_index.items():
+            if instance_id not in failed_ids:
+                continue
+            entities = result.get(entity_type)
+            if not isinstance(entities, list) or any(e.get("id") == instance_id for e in entities):
+                continue
+            entities.append(previous)
+            _LOGGER.debug("Kept previous data for %s/%s after a failed fetch", entity_type, instance_id)
 
     def _merge_ws_updates_into_poll_result(self, result: dict[str, Any], poll_start_time: float) -> None:
         """Preserve WS updates that arrived during the in-flight poll.
@@ -936,10 +1087,12 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._button_detector is not None:
                 self._button_detector.cancel_all_timers()
                 self._button_detector = None
-            # Clear caches (rebuilt on next _async_update_data call)
-            self._instances_cache = []
+            # Keep _instances_cache and _last_successful_data: the
+            # reconnect_websocket service calls async_setup_websocket right after
+            # this, and it subscribes the new client from _instances_cache (an
+            # empty cache left the socket connected but subscribed to nothing).
+            # The cached data keeps the transient-failure grace period alive.
             self._rooms_cache = {}
-            self._last_successful_data = None
 
     def _handle_ws_connection_state(self, connected: bool) -> None:
         """Handle WebSocket connection state changes.
@@ -951,6 +1104,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         Args:
             connected: Whether the WebSocket is now connected.
         """
+        if self._ws_connected and not connected and self._last_successful_data is not None:
+            # WS pushes kept the cached data fresh until now: the stale window starts here.
+            self._data_fresh_at = time.monotonic()
         self._ws_connected = connected
 
         if not connected and (self._shutting_down or self.hass.is_stopping):
@@ -981,13 +1137,15 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self.hass,
                 DOMAIN,
                 f"{REPAIR_WEBSOCKET_DISCONNECTED}_{self.config_entry.entry_id}",
+                config_entry_id=self.config_entry.entry_id,
                 is_fixable=False,
                 is_persistent=False,
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=REPAIR_WEBSOCKET_DISCONNECTED,
             )
             # Trigger an immediate refresh to get latest state
-            self.hass.async_create_task(
+            self.config_entry.async_create_background_task(
+                self.hass,
                 self.async_request_refresh(),
                 name="evon_ws_disconnect_refresh",
             )
@@ -1007,19 +1165,19 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             instance_id: The instance ID that changed.
             properties: Dictionary of changed property names to values.
         """
-        # Capture data reference at start to detect concurrent replacement by HTTP poll
+        # INVARIANT: this handler is synchronous (no `await` anywhere), so the
+        # poll cannot replace self.data while it runs; the list replacement
+        # below always targets the lists the index points into.
         data_snapshot = self.data
         if not data_snapshot or not properties:
             return
-
-        from ..ws_mappings import CLASS_TO_TYPE, ws_to_coordinator_data
 
         # Use _data_index for O(1) entity lookup instead of linear search
         entity_type: str | None = None
         entity: dict[str, Any] | None = None
         index_key: tuple[str, str] | None = None
 
-        for etype in set(CLASS_TO_TYPE.values()):
+        for etype in _WS_ENTITY_TYPES:
             key = (etype, instance_id)
             found = self._data_index.get(key)
             if found is not None:
@@ -1048,33 +1206,14 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 exc_info=True,
             )
             # Schedule HTTP refresh to recover from the conversion failure
-            self.hass.async_create_task(
+            self.config_entry.async_create_background_task(
+                self.hass,
                 self.async_request_refresh(),
-                name="evon_ws_button_refresh",
+                name="evon_ws_conversion_refresh",
             )
             return
 
         if not coord_data:
-            return
-
-        # Re-check data reference — if HTTP poll replaced self.data, re-find entity
-        current_data = self.data
-        if current_data is not data_snapshot:
-            _LOGGER.debug("Data replaced during WebSocket processing for %s, retargeting to new data", instance_id)
-            entity = self._data_index.get(index_key)
-            if entity is None:
-                _LOGGER.debug("Entity %s not found in new data, dropping WS update", instance_id)
-                return
-            data_snapshot = current_data
-
-        # Final consistency check: if data was replaced again, drop update
-        final_data = self.data
-        if final_data is not data_snapshot:
-            _LOGGER.debug("Data replaced again during WS processing for %s, dropping update", instance_id)
-            self.hass.async_create_task(
-                self.async_request_refresh(),
-                name="evon_ws_values_refresh",
-            )
             return
 
         # Copy-on-write: create a shallow copy of the entity before applying changes
@@ -1109,20 +1248,17 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             # Evon controller may coalesce rapid True→False into just False,
             # so we can't rely on old_value != value for double-press detection.
             if entity_type == ENTITY_TYPE_BUTTON_EVENTS and key == "is_on":
-                self._handle_button_press(instance_id, updated_entity, value)
+                if self._ws_client is not None and self._ws_client.receiving_initial_values:
+                    # The (re)subscribe snapshot reports IsOn=False for every button;
+                    # fed to the detector it is a lone release ("swallowed first
+                    # True") and fired a single_press on every button per reconnect.
+                    _LOGGER.debug("Ignoring initial IsOn=%s of button %s (subscription snapshot)", value, instance_id)
+                else:
+                    self._handle_button_press(instance_id, updated_entity, value)
 
-        # Atomically replace in the entities list AND _data_index
-        # INVARIANT: No `await` must be added between the data_snapshot fetch (line ~598)
-        # and this list mutation. The single-threaded event loop ensures no interleaving,
-        # but adding an `await` would open a TOCTOU race with HTTP poll replacing self.data.
-        entities_list = data_snapshot.get(entity_type)
-        if entities_list and isinstance(entities_list, list):
-            for idx, e in enumerate(entities_list):
-                if e is entity:
-                    entities_list[idx] = updated_entity
-                    break
-
-        self._data_index[index_key] = updated_entity
+        # Replace in the entities list AND _data_index (see INVARIANT above:
+        # adding an `await` before this point would open a race with the poll).
+        self._replace_entity(data_snapshot, index_key, entity, updated_entity)
         # Mark this entity as WS-updated so a concurrent poll's stale snapshot
         # doesn't overwrite our confirmed change when it completes.
         self._ws_update_timestamps[index_key] = time.monotonic()
@@ -1141,6 +1277,22 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # WS events for other devices would continuously push the 60-second poll
         # forward and it would never fire, leaving stale state indefinitely.
         self.async_update_listeners()
+
+    def _replace_entity(
+        self,
+        data: dict[str, Any],
+        index_key: tuple[str, str],
+        old: dict[str, Any],
+        new: dict[str, Any],
+    ) -> None:
+        """Swap a copy-on-write entity dict into its data list and the index."""
+        entities_list = data.get(index_key[0])
+        if isinstance(entities_list, list):
+            for idx, e in enumerate(entities_list):
+                if e is old:
+                    entities_list[idx] = new
+                    break
+        self._data_index[index_key] = new
 
     def _get_button_detector(self) -> ButtonPressDetector:
         """Get or create the ButtonPressDetector instance (lazy init)."""
@@ -1176,17 +1328,25 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         copy-on-write updates that may have occurred during the timeout window.
         """
         # Re-lookup current entity data (may have been replaced by CoW)
-        entity_data = self._data_index.get((ENTITY_TYPE_BUTTON_EVENTS, instance_id))
-        if entity_data is None:
+        index_key = (ENTITY_TYPE_BUTTON_EVENTS, instance_id)
+        current = self._data_index.get(index_key)
+        data = self.data
+        if current is None or not data:
             return
 
-        detector = self._get_button_detector()
-        detector.timeout(instance_id, entity_data)
+        # Copy-on-write like a WS update: _fire_button_event writes the event
+        # fields into this copy, which then replaces the live dict.
+        updated = dict(current)
+        self._get_button_detector().timeout(instance_id, updated)
+        if updated == current:
+            return  # nothing fired
+        self._replace_entity(data, index_key, current, updated)
+        # Like a WS update, so a poll completing later keeps the event fields.
+        self._ws_update_timestamps[index_key] = time.monotonic()
 
         # Notify coordinator listeners — needed here because the timeout fires
         # outside the WS handler (which has its own async_update_listeners call).
-        if self.data:
-            self.async_update_listeners()
+        self.async_update_listeners()
 
     def _fire_button_event(
         self,
@@ -1198,7 +1358,9 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         Args:
             instance_id: The button instance ID.
-            entity_data: The entity data dict (will set last_event_type).
+            entity_data: A copy-on-write entity dict not yet visible to readers
+                (the WS handler's new copy, or the timeout's copy); the event
+                fields are written into it.
             press_type: The press type (single_press, double_press, long_press).
         """
         button_name = entity_data.get("name", "")
@@ -1251,7 +1413,8 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not force and is_import_rate_limited(self.hass, instance_id):
             return
 
-        self.hass.async_create_task(
+        self.config_entry.async_create_background_task(
+            self.hass,
             import_energy_statistics(
                 hass=self.hass,
                 meter_id=instance_id,
@@ -1334,29 +1497,20 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER.debug("Statistics result keys: %s", list(stats.keys()) if stats else "None")
             # Success — reset failure counter
             self._energy_stats_consecutive_failures = 0
-        except (HomeAssistantError, ValueError, TypeError, KeyError) as err:
-            self._energy_stats_consecutive_failures += 1
-            if self._energy_stats_consecutive_failures >= ENERGY_STATS_FAILURE_LOG_THRESHOLD:
-                _LOGGER.error(
-                    "Energy statistics batch call failed %d times consecutively: %s. "
-                    "Check that the recorder component is running and the entities exist.",
-                    self._energy_stats_consecutive_failures,
-                    err,
-                )
-            else:
-                _LOGGER.warning("Could not get energy statistics: %s", err)
         except Exception as err:
             self._energy_stats_consecutive_failures += 1
+            # Expected failures (recorder not ready, unknown entity) need no traceback.
+            exc_info = not isinstance(err, (HomeAssistantError, ValueError, TypeError, KeyError))
             if self._energy_stats_consecutive_failures >= ENERGY_STATS_FAILURE_LOG_THRESHOLD:
                 _LOGGER.error(
                     "Energy statistics batch call failed %d times consecutively: %s. "
                     "Check that the recorder component is running and the entities exist.",
                     self._energy_stats_consecutive_failures,
                     err,
-                    exc_info=True,
+                    exc_info=exc_info,
                 )
             else:
-                _LOGGER.warning("Could not get energy statistics: %s", err, exc_info=True)
+                _LOGGER.warning("Could not get energy statistics: %s", err, exc_info=exc_info)
 
         # Distribute results to each meter and compute monthly totals
         for entity_id, meter in meter_entity_ids.items():
@@ -1391,11 +1545,11 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 days_this_month_excluding_today = today_day - 1
 
                 month_sum = 0.0
-                if days_this_month_excluding_today > 0 and len(energy_data_month) >= days_this_month_excluding_today:
-                    relevant_days = energy_data_month[-days_this_month_excluding_today:]
-                    _LOGGER.debug(
-                        "Using %d days from energy_data_month: %s", days_this_month_excluding_today, relevant_days
-                    )
+                # A shorter array (new meter) holds fewer days: sum all it has.
+                days_available = min(days_this_month_excluding_today, len(energy_data_month))
+                if days_available > 0:
+                    relevant_days = energy_data_month[-days_available:]
+                    _LOGGER.debug("Using %d days from energy_data_month: %s", days_available, relevant_days)
                     for v in relevant_days:
                         if isinstance(v, (int, float)):
                             month_sum += float(v)

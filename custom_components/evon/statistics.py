@@ -38,25 +38,29 @@ days_to_show: 31
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 import logging
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
-from homeassistant.components.recorder.statistics import async_add_external_statistics
-
-try:
-    from homeassistant.components.recorder.models.statistics import StatisticMeanType
-except ImportError:
-    StatisticMeanType = None  # Older HA versions without StatisticMeanType
+from homeassistant.components.recorder.models import StatisticData, StatisticMeanType, StatisticMetaData
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
-from homeassistant.util import dt as dt_util
+from homeassistant.util import dt as dt_util, slugify
 
 _LOGGER = logging.getLogger(__name__)
 
 # Minimum interval between statistics imports (avoid spamming)
 MIN_IMPORT_INTERVAL = timedelta(hours=1)
+
+# How far back the import looks for the stored sum it continues from. A
+# regular import finds it at the baseline row (written by the previous import);
+# after a longer outage the latest older row is used instead.
+STORED_SUM_LOOKBACK = timedelta(days=800)
 
 # Key for storing rate-limit state in hass.data (survives reloads correctly)
 _HASS_DATA_KEY = "evon_statistics_last_import_times"
@@ -84,9 +88,9 @@ async def import_energy_statistics(
     hass: HomeAssistant,
     meter_id: str,
     meter_name: str,
-    energy_data_month: list[float],
-    feed_in_data_month: list[float] | None = None,
-    energy_data_year: list[float] | None = None,
+    energy_data_month: Sequence[float | str | None],
+    feed_in_data_month: Sequence[float | str | None] | None = None,
+    energy_data_year: Sequence[float | str | None] | None = None,
     force: bool = False,
 ) -> None:
     """Import daily and monthly energy statistics from Evon SmartMeter data.
@@ -112,6 +116,27 @@ async def import_energy_statistics(
     if not force and is_import_rate_limited(hass, meter_id):
         return
 
+    # Record the attempt before the work: a failing import (invalid id, recorder
+    # error) must be rate-limited too, or every meter WS event (every few
+    # seconds) would start another one.
+    _get_last_import_times(hass)[meter_id] = dt_util.now()
+
+    try:
+        await _import_all(hass, meter_id, meter_name, energy_data_month, feed_in_data_month, energy_data_year)
+    except Exception:
+        # Fire-and-forget task: log instead of leaving an unhandled task exception.
+        _LOGGER.warning("Energy statistics import for %s failed", meter_id, exc_info=True)
+
+
+async def _import_all(
+    hass: HomeAssistant,
+    meter_id: str,
+    meter_name: str,
+    energy_data_month: Sequence[float | str | None],
+    feed_in_data_month: Sequence[float | str | None] | None,
+    energy_data_year: Sequence[float | str | None] | None,
+) -> None:
+    """Import the daily, feed-in and monthly statistics of one meter."""
     _LOGGER.debug(
         "Importing energy statistics for %s with %d days of data",
         meter_id,
@@ -128,8 +153,11 @@ async def import_energy_statistics(
         _LOGGER.debug("Recorder not available, skipping statistics import")
         return
 
-    # Normalize meter_id for statistic_id (lowercase, no special chars)
-    safe_meter_id = meter_id.lower().replace(".", "_")
+    # statistic_id must be "<domain>:<slug>" (no "-", "__" or leading/trailing
+    # "_"). slugify keeps the ids the old lowercase/"."->"_" mapping produced
+    # for typical instance IDs byte-identical (SC1_M07.SmartMeter1 ->
+    # sc1_m07_smartmeter1), so stored statistics keep their id.
+    safe_meter_id = slugify(meter_id)
 
     # Import consumption statistics
     await _import_meter_statistics(
@@ -157,15 +185,69 @@ async def import_energy_statistics(
             monthly_values=energy_data_year,
         )
 
-    # Update last import time for rate limiting
-    _get_last_import_times(hass)[meter_id] = dt_util.now()
+
+def _clean_values(values: Sequence[float | str | None]) -> list[float]:
+    """Convert raw controller values to floats; None and unparsable strings are 0."""
+    cleaned: list[float] = []
+    for v in values:
+        if v is None:
+            cleaned.append(0.0)
+        elif isinstance(v, str):
+            try:
+                cleaned.append(float(v))
+            except ValueError:
+                cleaned.append(0.0)
+        else:
+            cleaned.append(float(v))
+    return cleaned
+
+
+def _metadata(statistic_id: str, name: str) -> StatisticMetaData:
+    """Metadata of an Evon external energy statistic (kWh, cumulative sum)."""
+    return StatisticMetaData(
+        has_mean=False,
+        has_sum=True,
+        mean_type=StatisticMeanType.NONE,
+        name=name,
+        source="evon",
+        statistic_id=statistic_id,
+        unit_class=None,
+        unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+
+
+async def _async_get_stored_sum(hass: HomeAssistant, statistic_id: str, at: datetime) -> float:
+    """Return the stored cumulative sum of the latest row starting at or before ``at``.
+
+    Every import rewrites its window from the row before it (the baseline).
+    Continuing from the stored sum keeps rows that already left the window
+    consistent with the rewritten ones; re-basing at 0 turned the change of the
+    day (or month) that just left the window into 0. Returns 0.0 only when
+    nothing is stored yet. Runs on the recorder's executor, as HA requires for
+    database reads.
+    """
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        at - STORED_SUM_LOOKBACK,
+        at + timedelta(seconds=1),
+        {statistic_id},
+        "hour",
+        None,
+        {"sum"},
+    )
+    stored = 0.0
+    for row in (rows or {}).get(statistic_id, []):  # ascending by start
+        if row.get("sum") is not None:
+            stored = float(row["sum"])
+    return stored
 
 
 async def _import_meter_statistics(
     hass: HomeAssistant,
     statistic_id: str,
     name: str,
-    daily_values: list[float],
+    daily_values: Sequence[float | str | None],
 ) -> None:
     """Import statistics for a single meter.
 
@@ -175,35 +257,10 @@ async def _import_meter_statistics(
         name: Display name
         daily_values: Array of daily values (rolling window, last element = yesterday)
     """
-    # Filter out None/invalid values and convert strings to floats
-    cleaned_values: list[float] = []
-    for v in daily_values:
-        if v is None:
-            cleaned_values.append(0.0)
-        elif isinstance(v, str):
-            try:
-                cleaned_values.append(float(v))
-            except ValueError:
-                cleaned_values.append(0.0)
-        else:
-            cleaned_values.append(float(v))
-
+    cleaned_values = _clean_values(daily_values)
     if not cleaned_values:
         return
-
-    # Create metadata
-    metadata_kwargs: dict = {
-        "has_mean": False,
-        "has_sum": True,
-        "name": name,
-        "source": "evon",
-        "statistic_id": statistic_id,
-        "unit_class": None,
-        "unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
-    }
-    if StatisticMeanType is not None:
-        metadata_kwargs["mean_type"] = StatisticMeanType.NONE
-    metadata = StatisticMetaData(**metadata_kwargs)
+    metadata = _metadata(statistic_id, name)
 
     # EnergyDataMonth is a rolling window of PREVIOUS days (NOT including today)
     # Last element = yesterday's consumption
@@ -224,24 +281,20 @@ async def _import_meter_statistics(
     # This ensures the first day's "change" value is correct regardless of old data
     statistics: list[StatisticData] = []
 
-    # Add baseline point (day before window starts) with sum=0
-    # This overwrites any old data at this point and ensures correct change calculation
+    # Baseline point (day before the window): the stored sum there, so the
+    # rewritten window continues the history instead of re-basing it at 0.
     baseline_date = window_start - timedelta(days=1)
+    cumulative_sum = await _async_get_stored_sum(hass, statistic_id, baseline_date)
     statistics.append(
         StatisticData(
             start=baseline_date,
-            sum=0.0,
+            sum=cumulative_sum,
         )
     )
 
-    cumulative_sum = 0.0
     for day_index, daily_value in enumerate(cleaned_values):
         # Calculate the date for this entry
         day_date = window_start + timedelta(days=day_index)
-
-        # Skip future dates (shouldn't happen since we end at yesterday)
-        if day_date > yesterday:
-            break
 
         # Add daily value to cumulative sum
         cumulative_sum += daily_value
@@ -254,25 +307,22 @@ async def _import_meter_statistics(
             )
         )
 
-    if statistics:
-        _LOGGER.debug(
-            "Importing %d daily statistics for %s (from %s to %s)",
-            len(statistics),
-            statistic_id,
-            statistics[0]["start"].date(),
-            statistics[-1]["start"].date(),
-        )
-        async_add_external_statistics(hass, metadata, statistics)
-        _LOGGER.debug("Statistics import completed for %s", statistic_id)
-    else:
-        _LOGGER.debug("No new statistics to import for %s (already up to date)", statistic_id)
+    _LOGGER.debug(
+        "Importing %d daily statistics for %s (from %s to %s)",
+        len(statistics),
+        statistic_id,
+        statistics[0]["start"].date(),
+        statistics[-1]["start"].date(),
+    )
+    async_add_external_statistics(hass, metadata, statistics)
+    _LOGGER.debug("Statistics import completed for %s", statistic_id)
 
 
 async def _import_monthly_statistics(
     hass: HomeAssistant,
     statistic_id: str,
     name: str,
-    monthly_values: list[float],
+    monthly_values: Sequence[float | str | None],
 ) -> None:
     """Import monthly statistics for a meter.
 
@@ -282,35 +332,10 @@ async def _import_monthly_statistics(
         name: Display name
         monthly_values: Array of monthly values (rolling window, last element = previous month)
     """
-    # Filter out None/invalid values and convert strings to floats
-    cleaned_values: list[float] = []
-    for v in monthly_values:
-        if v is None:
-            cleaned_values.append(0.0)
-        elif isinstance(v, str):
-            try:
-                cleaned_values.append(float(v))
-            except ValueError:
-                cleaned_values.append(0.0)
-        else:
-            cleaned_values.append(float(v))
-
+    cleaned_values = _clean_values(monthly_values)
     if not cleaned_values:
         return
-
-    # Create metadata
-    metadata_kwargs: dict = {
-        "has_mean": False,
-        "has_sum": True,
-        "name": name,
-        "source": "evon",
-        "statistic_id": statistic_id,
-        "unit_class": None,
-        "unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
-    }
-    if StatisticMeanType is not None:
-        metadata_kwargs["mean_type"] = StatisticMeanType.NONE
-    metadata = StatisticMetaData(**metadata_kwargs)
+    metadata = _metadata(statistic_id, name)
 
     # EnergyDataYear is a rolling window of PREVIOUS months (NOT including current month)
     # Last element = previous month's consumption
@@ -343,21 +368,21 @@ async def _import_monthly_statistics(
     # Build statistics data with a baseline point before the window
     statistics: list[StatisticData] = []
 
-    # Add baseline point (month before window starts) with sum=0
+    # Baseline point (month before the window), continuing the stored sum
     baseline_year = window_start.year
     baseline_month = window_start.month - 1
     if baseline_month <= 0:
         baseline_month = 12
         baseline_year -= 1
     baseline_date = window_start.replace(year=baseline_year, month=baseline_month, day=1)
+    cumulative_sum = await _async_get_stored_sum(hass, statistic_id, baseline_date)
     statistics.append(
         StatisticData(
             start=baseline_date,
-            sum=0.0,
+            sum=cumulative_sum,
         )
     )
 
-    cumulative_sum = 0.0
     for month_index, monthly_value in enumerate(cleaned_values):
         # Calculate the month for this entry
         month_year = window_start.year
@@ -367,10 +392,6 @@ async def _import_monthly_statistics(
             month_year += 1
 
         month_date = window_start.replace(year=month_year, month=month_num, day=1)
-
-        # Skip future months
-        if month_date > prev_month_start:
-            break
 
         # Add monthly value to cumulative sum
         cumulative_sum += monthly_value
@@ -383,15 +404,12 @@ async def _import_monthly_statistics(
             )
         )
 
-    if statistics:
-        _LOGGER.debug(
-            "Importing %d monthly statistics for %s (from %s to %s)",
-            len(statistics),
-            statistic_id,
-            statistics[0]["start"].strftime("%Y-%m"),
-            statistics[-1]["start"].strftime("%Y-%m"),
-        )
-        async_add_external_statistics(hass, metadata, statistics)
-        _LOGGER.debug("Monthly statistics import completed for %s", statistic_id)
-    else:
-        _LOGGER.debug("No monthly statistics to import for %s", statistic_id)
+    _LOGGER.debug(
+        "Importing %d monthly statistics for %s (from %s to %s)",
+        len(statistics),
+        statistic_id,
+        statistics[0]["start"].strftime("%Y-%m"),
+        statistics[-1]["start"].strftime("%Y-%m"),
+    )
+    async_add_external_statistics(hass, metadata, statistics)
+    _LOGGER.debug("Monthly statistics import completed for %s", statistic_id)

@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconectar WebSocket",
-      "description": "Reconectar la conexión WebSocket al sistema Evon. Utilice esto si las actualizaciones en tiempo real dejan de funcionar."
+      "description": "Restablecer la conexión WebSocket con el sistema Evon. Utilice esto si las actualizaciones en tiempo real dejan de funcionar."
     },
     "set_home_state": {
       "name": "Establecer estado del hogar",
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entidad de cámara",
-          "description": "La entidad de cámara para detener la grabación."
+          "description": "La entidad de cámara cuya grabación se detendrá."
         }
       }
     }
@@ -115,10 +115,6 @@
     "websocket_disconnected": {
       "title": "WebSocket de Evon desconectado",
       "description": "Se ha perdido la conexión WebSocket con su sistema Evon. Las actualizaciones en tiempo real no están disponibles temporalmente y la integración está utilizando sondeo HTTP como alternativa.\n\nLa conexión se restablecerá automáticamente cuando esté disponible. Si el problema persiste, intente llamar al servicio `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Falló la migración de configuración de Evon",
-      "description": "Su configuración de Evon Smart Home se creó con una versión más reciente de la integración (versión {current_version}) y no se puede usar con la versión actual (admite hasta la versión {supported_version}).\n\nActualice la integración Evon Smart Home a la última versión, o elimine y vuelva a agregar la integración."
     }
   },
   "entity": {
@@ -259,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Días desde la lluvia"
+      },
+      "power": {
+        "name": "Potencia"
+      },
+      "energy": {
+        "name": "Energía total"
+      },
+      "energy_24h": {
+        "name": "Energía (24 h móviles)"
+      },
+      "voltage_l1": {
+        "name": "Tensión L1"
+      },
+      "voltage_l2": {
+        "name": "Tensión L2"
+      },
+      "voltage_l3": {
+        "name": "Tensión L3"
+      },
+      "current_l1": {
+        "name": "Corriente L1"
+      },
+      "current_l2": {
+        "name": "Corriente L2"
+      },
+      "current_l3": {
+        "name": "Corriente L3"
+      },
+      "frequency": {
+        "name": "Frecuencia"
+      },
+      "feed_in_energy": {
+        "name": "Energía inyectada total"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Humedad"
       }
     },
     "select": {
@@ -278,6 +313,16 @@
           "work": "Trabajo"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Instantánea {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "Instantáneas de {door}"
     }
   },
   "selector": {
@@ -338,12 +383,12 @@
           "password": "Contraseña"
         },
         "data_description": {
-          "engine_id": "Su identificador único del sistema Evon Smart Home (ej. 123456)"
+          "engine_id": "Su identificador único del sistema Evon Smart Home (p. ej. 123456)"
         }
       },
       "reauth_confirm": {
-        "title": "Re-autenticar Evon Smart Home",
-        "description": "Las credenciales de su sistema Evon Smart Home ya no son válidas. Introduzca sus credenciales actualizadas.",
+        "title": "Reautenticar Evon Smart Home",
+        "description": "Las credenciales de su sistema Evon Smart Home ya no son válidas. Ingrese sus credenciales actualizadas.",
         "data": {
           "username": "Nombre de usuario",
           "password": "Contraseña"
@@ -381,6 +426,7 @@
     "error": {
       "cannot_connect": "No se pudo conectar a Evon Smart Home",
       "invalid_auth": "Nombre de usuario o contraseña inválidos",
+      "rate_limited": "Demasiados intentos de inicio de sesión. Espere un minuto e inténtelo de nuevo.",
       "invalid_host": "URL del host inválida. Ingrese una dirección IP o nombre de host válidos.",
       "invalid_engine_id": "Engine ID inválido. Debe tener 4-12 caracteres alfanuméricos.",
       "invalid_username": "El nombre de usuario no puede estar vacío.",
@@ -389,7 +435,7 @@
     },
     "abort": {
       "already_configured": "Este sistema Evon ya está configurado",
-      "reauth_successful": "Re-autenticación exitosa",
+      "reauth_successful": "Reautenticación exitosa",
       "reconfigure_successful": "Configuración actualizada correctamente"
     }
   },
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "No se pudo controlar {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Error en la llamada al servicio: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} no es una cámara Evon"
+    },
+    "camera_not_found": {
+      "message": "No se encontró la entidad de cámara para el interruptor de grabación {entity_id}"
+    },
+    "scene_failed": {
+      "message": "No se pudo ejecutar la escena {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "No se pudo identificar la luz {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "No se pudo abrir la puerta {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiador {name}: el encendido aún no se ha confirmado; intente apagarlo de nuevo en unos segundos"
+    },
+    "recording_low_disk": {
+      "message": "No hay suficiente espacio libre en disco para grabar (se necesitan {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Error en la grabación: los paquetes PyAV/Pillow no están disponibles en este entorno de Home Assistant. Normalmente se incluyen con HA Core; instálelos con 'pip install PyAV Pillow' en el entorno Python de HA."
+    },
+    "recording_no_frames": {
+      "message": "No se encontraron fotogramas válidos para la grabación"
     }
   }
 }

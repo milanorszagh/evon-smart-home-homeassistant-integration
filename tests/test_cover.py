@@ -11,6 +11,18 @@ from tests.conftest import requires_ha_test_framework
 pytestmark = requires_ha_test_framework
 
 
+def _override_details(mock_api, instance_id, **props):
+    """Serve ``instance_id`` with ``props`` applied, without touching the shared
+    MOCK_INSTANCE_DETAILS (every get_instance call returns a fresh deep copy)."""
+    import copy
+
+    from tests.conftest import MOCK_INSTANCE_DETAILS
+
+    details = copy.deepcopy(MOCK_INSTANCE_DETAILS)
+    details[instance_id].update(props)
+    mock_api.get_instance = AsyncMock(side_effect=lambda iid: copy.deepcopy(details.get(iid, {})))
+
+
 @pytest.mark.asyncio
 async def test_cover_setup(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test cover platform setup creates entities."""
@@ -263,39 +275,33 @@ async def test_cover_group_stop(hass, mock_config_entry_v2, mock_evon_api_class)
 @pytest.mark.asyncio
 async def test_cover_is_closed(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test is_closed returns True when position is 0 (Evon position 100 = fully closed)."""
-    from tests.conftest import MOCK_INSTANCE_DETAILS
+    # Evon Position 100 = fully closed -> HA position 0 = closed
+    _override_details(mock_evon_api_class, "blind_1", Position=100)
 
-    original_position = MOCK_INSTANCE_DETAILS["blind_1"]["Position"]
-    try:
-        # Evon Position 100 = fully closed -> HA position 0 = closed
-        MOCK_INSTANCE_DETAILS["blind_1"]["Position"] = 100
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
 
-        mock_config_entry_v2.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
-        await hass.async_block_till_done()
-
-        state = hass.states.get("cover.living_room_blind")
-        assert state is not None
-        assert state.attributes.get("current_position") == 0
-        assert state.state == "closed"
-    finally:
-        MOCK_INSTANCE_DETAILS["blind_1"]["Position"] = original_position
+    state = hass.states.get("cover.living_room_blind")
+    assert state is not None
+    assert state.attributes.get("current_position") == 0
+    assert state.state == "closed"
 
 
 @pytest.mark.asyncio
 async def test_cover_open_while_moving_stops(hass, mock_config_entry_v2, mock_evon_api_class):
     """Test that calling open_cover when the blind is already moving acts as stop toggle."""
-    from tests.conftest import MOCK_INSTANCE_DETAILS
+    # Blind is currently moving
+    _override_details(mock_evon_api_class, "blind_1", IsMoving=True)
 
-    original_is_moving = MOCK_INSTANCE_DETAILS["blind_1"]["IsMoving"]
-    try:
-        # Set blind as currently moving
-        MOCK_INSTANCE_DETAILS["blind_1"]["IsMoving"] = True
+    mock_config_entry_v2.add_to_hass(hass)
+    await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+    await hass.async_block_till_done()
+    cover = next(
+        e for e in hass.data["entity_components"]["cover"].entities if e.entity_id == "cover.living_room_blind"
+    )
 
-        mock_config_entry_v2.add_to_hass(hass)
-        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
-        await hass.async_block_till_done()
-
+    with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
         await hass.services.async_call(
             "cover",
             "open_cover",
@@ -303,16 +309,17 @@ async def test_cover_open_while_moving_stops(hass, mock_config_entry_v2, mock_ev
             blocking=True,
         )
 
-        # The API should still be called (toggle behavior is on the hardware side)
-        mock_evon_api_class.open_blind.assert_called_once_with("blind_1")
-
-        # But optimistic state should show the blind as no longer moving
-        state = hass.states.get("cover.living_room_blind")
-        assert state is not None
-        # When moving blind is toggled, it stops - state should not be "opening"
-        assert state.state != "opening"
-    finally:
-        MOCK_INSTANCE_DETAILS["blind_1"]["IsMoving"] = original_is_moving
+    # The toggle is sent (the controller stops a moving blind on Open)
+    mock_evon_api_class.open_blind.assert_called_once_with("blind_1")
+    # ...and the entity treats it as a stop (TQ-CTRL-7)
+    assert cover.is_opening is False
+    assert cover.is_closing is False
+    assert cover._optimistic_is_moving is False
+    assert cover._optimistic_position is None
+    assert cover._optimistic_state_set_at is None
+    # The resting position is unknown, so the recheck is armed
+    mock_schedule.assert_called_once()
+    assert mock_schedule.call_args[0][2] == cover._do_post_command_recheck
 
 
 @pytest.mark.asyncio
@@ -420,141 +427,40 @@ async def test_cover_is_opening_is_closing(hass, mock_config_entry_v2, mock_evon
 
 
 class TestCoverPostCommandRecheck:
-    """Test that EvonCover commands schedule a deferred recheck instead of immediate refresh."""
+    """Cover commands arm the deferred recheck instead of an immediate refresh.
 
-    @pytest.fixture
-    def cover_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Create an EvonCover with a wired-up mock coordinator."""
-        from unittest.mock import MagicMock
-
-        from custom_components.evon.cover import EvonCover
-
-        coordinator = MagicMock()
-        coordinator.async_request_refresh = AsyncMock()
-        coordinator.data = {
-            "blinds": [{"id": "blind_1", "name": "Test Blind", "position": 50, "angle": 45, "is_moving": False}]
-        }
-        coordinator.get_entity_data = MagicMock(
-            return_value={"id": "blind_1", "name": "Test Blind", "position": 50, "angle": 45, "is_moving": False}
-        )
-
-        entry = mock_config_entry_v2
-        api = mock_evon_api_class
-
-        cover = EvonCover(coordinator, "blind_1", "Test Blind", "Living Room", entry, api)
-        cover.hass = hass
-        cover.entity_id = "cover.test_blind"
-        # Bypass state writing: entity is not registered in the state machine
-        cover.async_write_ha_state = MagicMock()
-        return cover
+    WS is connected, no WS event arrives, and no command targets a value the
+    device already reports (blind_1: position 50, angle 45, stopped).
+    """
 
     @pytest.mark.asyncio
-    async def test_open_schedules_recheck(self, cover_entity, mock_evon_api_class):
-        """open_cover schedules a recheck; does not fire immediate HTTP poll."""
+    @pytest.mark.parametrize(
+        ("method", "kwargs", "is_moving"),
+        [
+            ("async_open_cover", {}, False),
+            ("async_close_cover", {}, False),
+            ("async_set_cover_position", {"position": 75}, False),
+            ("async_set_cover_tilt_position", {"tilt_position": 60}, False),
+            # RV-D3: stop has no target, but the resting position must be fetched.
+            ("async_stop_cover", {}, False),
+            # RV-D3: open/close on a moving blind is a toggle-stop.
+            ("async_open_cover", {}, True),
+            ("async_close_cover", {}, True),
+        ],
+    )
+    async def test_command_schedules_recheck(self, method, kwargs, is_moving):
         from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
 
-        cover = cover_entity
+        cover = _make_unit_cover({**_BLIND_DATA, "is_moving": is_moving}, ws_connected=True)
         cover.coordinator.async_request_refresh = AsyncMock()
 
         with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await cover.async_open_cover()
-
-        # No immediate refresh
-        cover.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_close_schedules_recheck(self, cover_entity, mock_evon_api_class):
-        """close_cover schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        cover = cover_entity
-        cover.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await cover.async_close_cover()
-
-        # No immediate refresh
-        cover.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_set_position_schedules_recheck(self, cover_entity, mock_evon_api_class):
-        """set_cover_position schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        cover = cover_entity
-        cover.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await cover.async_set_cover_position(position=75)
-
-        # No immediate refresh
-        cover.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_set_tilt_schedules_recheck(self, cover_entity, mock_evon_api_class):
-        """set_cover_tilt_position schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        cover = cover_entity
-        cover.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await cover.async_set_cover_tilt_position(tilt_position=60)
-
-        # No immediate refresh
-        cover.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_stop_schedules_recheck(self, cover_entity, mock_evon_api_class):
-        """RV-D3: async_stop_cover schedules a recheck so the resting position is
-        fetched within the quiesce window (up to 60s otherwise in HTTP-only mode)."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        cover = cover_entity
-        cover.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await cover.async_stop_cover()
+            await getattr(cover, method)(**kwargs)
 
         cover.coordinator.async_request_refresh.assert_not_called()
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("command", ["open", "close"])
-    async def test_toggle_stop_schedules_recheck(self, cover_entity, mock_evon_api_class, command):
-        """RV-D3: open/close while already moving acts as a stop toggle and must also
-        schedule a recheck to fetch the resting position."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        cover = cover_entity
-        cover.coordinator.async_request_refresh = AsyncMock()
-        # Blind is currently moving -> the command becomes a stop toggle.
-        cover.coordinator.get_entity_data = MagicMock(
-            return_value={"id": "blind_1", "name": "Test Blind", "position": 50, "angle": 45, "is_moving": True}
-        )
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            if command == "open":
-                await cover.async_open_cover()
-            else:
-                await cover.async_close_cover()
-
-        cover.coordinator.async_request_refresh.assert_not_called()
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == cover._do_post_command_recheck
 
 
 # =============================================================================
@@ -577,6 +483,8 @@ class TestCoverQuiesceBehavior:
 
         coordinator = MagicMock()
         coordinator.last_update_success = True
+        coordinator.ws_connected = True
+        coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
         coordinator.get_entity_data = MagicMock(
             return_value={
                 "id": "blind_1",
@@ -786,3 +694,156 @@ class TestCoverReportedTargetRecheck:
         mock_schedule = await self._call(hass, "set_cover_position", {"position": 50})
 
         mock_schedule.assert_called_once()
+
+
+# =============================================================================
+# Unit-style helpers (real EvonCover, MagicMock coordinator)
+# =============================================================================
+
+_BLIND_DATA = {"id": "blind_1", "position": 50, "angle": 45, "is_moving": False, "is_group": False}
+
+
+def _make_unit_cover(data=None, *, ws_connected=True):
+    """Create an EvonCover backed by a MagicMock coordinator (data is copied)."""
+    from custom_components.evon.cover import EvonCover
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    coordinator.get_entity_data = MagicMock(return_value=dict(_BLIND_DATA if data is None else data))
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    api = MagicMock()
+    for name in ("open_blind", "close_blind", "stop_blind", "set_blind_position", "set_blind_tilt"):
+        setattr(api, name, AsyncMock())
+    positions: dict[str, int] = {}
+    angles: dict[str, int] = {}
+    api.update_blind_position = lambda iid, pos: positions.update({iid: pos})
+    api.update_blind_angle = lambda iid, ang: angles.update({iid: ang})
+    api.get_blind_position = positions.get
+    api.get_blind_angle = angles.get
+    cover = EvonCover(coordinator, "blind_1", "Test Blind", "", entry, api)
+    cover.hass = MagicMock()
+    cover.entity_id = "cover.test_blind"
+    cover.async_write_ha_state = MagicMock()
+    return cover
+
+
+def _assert_no_optimistic(cover):
+    assert cover._optimistic_position is None
+    assert cover._optimistic_tilt is None
+    assert cover._optimistic_is_moving is None
+    assert cover._optimistic_direction is None
+    assert cover._optimistic_state_set_at is None
+
+
+class TestCoverErrorRollback:
+    """A failed command must leave no optimistic field behind (CTRL-2)."""
+
+    @pytest.mark.asyncio
+    async def test_failed_tilt_drops_earlier_unconfirmed_position(self):
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await cover.async_set_cover_position(position=100)
+        cover._api.set_blind_tilt.side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await cover.async_set_cover_tilt_position(tilt_position=20)
+
+        _assert_no_optimistic(cover)
+        assert cover.current_cover_position == 50
+        assert cover.current_cover_tilt_position == 55
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "api_method", "kwargs"),
+        [
+            ("async_open_cover", "open_blind", {}),
+            ("async_close_cover", "close_blind", {}),
+            ("async_stop_cover", "stop_blind", {}),
+            ("async_open_cover_tilt", "set_blind_tilt", {}),
+            ("async_close_cover_tilt", "set_blind_tilt", {}),
+            ("async_set_cover_tilt_position", "set_blind_tilt", {"tilt_position": 30}),
+        ],
+    )
+    async def test_failed_command_shows_device_state(self, method, api_method, kwargs):
+        """Every command's error branch reverts to the device-reported state."""
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover()
+        getattr(cover._api, api_method).side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await getattr(cover, method)(**kwargs)
+
+        _assert_no_optimistic(cover)
+        assert cover.current_cover_position == 50
+        assert cover.current_cover_tilt_position == 55
+        assert cover.is_opening is False
+        assert cover.is_closing is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("method", "api_method"), [("async_open_cover", "open_blind"), ("async_close_cover", "close_blind")]
+    )
+    async def test_failed_toggle_stop_shows_device_state(self, method, api_method):
+        """open/close on a moving blind (toggle-stop) that fails leaves nothing behind."""
+        from custom_components.evon.api import EvonApiError
+
+        cover = _make_unit_cover({**_BLIND_DATA, "is_moving": True})
+        getattr(cover._api, api_method).side_effect = EvonApiError("boom")
+
+        with pytest.raises(EvonApiError):
+            await getattr(cover, method)()
+
+        _assert_no_optimistic(cover)
+
+
+class TestCoverOpenCloseAtEndStop:
+    """open on a fully open blind / close on a fully closed one (CTRL-6).
+
+    The blind does not move, so no movement event will ever confirm an optimistic
+    "opening"; the next command must be a real move, not a toggle-stop.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("evon_position", "first", "second", "second_api", "second_ha_position"),
+        [
+            (0, "async_open_cover", "async_close_cover", "close_blind", 0),
+            (100, "async_close_cover", "async_open_cover", "open_blind", 100),
+        ],
+    )
+    async def test_no_phantom_movement_and_next_command_is_real(
+        self, evon_position, first, second, second_api, second_ha_position
+    ):
+        cover = _make_unit_cover({**_BLIND_DATA, "position": evon_position})
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await getattr(cover, first)()
+            # The command is still sent.
+            assert cover._api.open_blind.await_count + cover._api.close_blind.await_count == 1
+            assert cover.is_opening is False
+            assert cover.is_closing is False
+            cover._handle_coordinator_update()
+            assert cover._optimistic_state_set_at is None
+
+            await getattr(cover, second)()
+
+        getattr(cover._api, second_api).assert_awaited_once_with("blind_1")
+        assert cover.current_cover_position == second_ha_position
+        if second == "async_close_cover":
+            assert cover.is_closing is True
+        else:
+            assert cover.is_opening is True
+
+    @pytest.mark.asyncio
+    async def test_open_from_partly_open_still_shows_opening(self):
+        cover = _make_unit_cover()
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await cover.async_open_cover()
+
+        assert cover.is_opening is True
+        assert cover.current_cover_position == 100

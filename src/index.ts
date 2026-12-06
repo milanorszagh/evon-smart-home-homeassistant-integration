@@ -9,7 +9,7 @@
 import { createRequire } from "module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { EVON_HOST, EVON_USERNAME, EVON_PASSWORD } from "./config.js";
+import { EVON_USERNAME, EVON_PASSWORD_SET, requireEvonHost } from "./config.js";
 import { registerAllTools } from "./tools/index.js";
 import { registerAllResources } from "./resources/index.js";
 import { getWsClient } from "./ws-client.js";
@@ -40,8 +40,21 @@ export function setupGracefulShutdown(): void {
 }
 
 async function main() {
-  if (!EVON_HOST || !EVON_USERNAME || !EVON_PASSWORD) {
-    console.error("Error: EVON_HOST, EVON_USERNAME, and EVON_PASSWORD environment variables must be set");
+  const missing = [
+    !process.env.EVON_HOST?.trim() && "EVON_HOST",
+    !EVON_USERNAME && "EVON_USERNAME",
+    !EVON_PASSWORD_SET && "EVON_PASSWORD",
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    console.error(
+      `Error: ${missing.join(", ")} not set. EVON_HOST, EVON_USERNAME, and EVON_PASSWORD environment variables must be set`,
+    );
+    process.exit(1);
+  }
+  try {
+    requireEvonHost();
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
     process.exit(1);
   }
 

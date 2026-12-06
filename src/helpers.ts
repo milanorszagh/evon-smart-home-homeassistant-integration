@@ -3,7 +3,7 @@
  */
 
 import { apiRequest, callMethod } from "./api-client.js";
-import { DEVICE_CLASSES } from "./constants.js";
+import { BULK_CONTROL_MAX_IN_FLIGHT, DEVICE_CLASSES } from "./constants.js";
 import type {
   EvonInstance,
   LightState,
@@ -35,6 +35,15 @@ export function sanitizeId(id: string): string {
   return id;
 }
 
+/**
+ * Climate classes: SmartCOM.Clima.ClimateControl exactly, or any class containing
+ * "ClimateControlUniversal" (substring on purpose, as in the HA integration —
+ * AGENTS.md Architecture Decision #11 — to cover subclass variants).
+ */
+export function isClimateClass(className: string): boolean {
+  return className === DEVICE_CLASSES.CLIMATE || className.includes(DEVICE_CLASSES.CLIMATE_UNIVERSAL);
+}
+
 /** Device families the control tools may act on. */
 export type DeviceKind = "light" | "blind" | "climate" | "radiator";
 
@@ -54,7 +63,7 @@ export function deviceKindOf(className: string): DeviceKind | null {
     case DEVICE_CLASSES.BATHROOM_RADIATOR:
       return "radiator";
     default:
-      return className.endsWith(`.${DEVICE_CLASSES.CLIMATE_UNIVERSAL}`) ? "climate" : null;
+      return isClimateClass(className) ? "climate" : null;
   }
 }
 
@@ -91,6 +100,9 @@ export async function getInstances(): Promise<EvonInstance[]> {
     return instancesCache;
   }
   const result = await apiRequest<EvonInstance[]>("/instances");
+  if (!Array.isArray(result.data)) {
+    throw new Error("Unexpected response shape from /instances: data is not a list");
+  }
   instancesCache = result.data;
   instancesCacheTime = now;
   return instancesCache;
@@ -118,9 +130,7 @@ export function filterLightDevices(instances: EvonInstance[]): EvonInstance[] {
 export function filterClimateDevices(instances: EvonInstance[]): EvonInstance[] {
   return instances.filter(
     (i) =>
-      (i.ClassName === DEVICE_CLASSES.CLIMATE ||
-        i.ClassName === DEVICE_CLASSES.CLIMATE_UNIVERSAL ||
-        i.ClassName.endsWith(`.${DEVICE_CLASSES.CLIMATE_UNIVERSAL}`)) &&
+      isClimateClass(i.ClassName) &&
       i.Name &&
       i.Name.length > 0
   );
@@ -137,22 +147,42 @@ export function filterHomeStates(instances: EvonInstance[]): EvonInstance[] {
   );
 }
 
+/**
+ * Run `fn` over `items` with at most `limit` calls in flight; results keep input order.
+ */
+async function mapWithConcurrency<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
+/**
+ * Send one command to each device. The controller executes a session's commands
+ * serially (AGENTS.md Note #6), so firing all at once only makes the tail of a large
+ * batch time out while it is still being executed. Like the HA integration
+ * (WS_CONTROL_MAX_IN_FLIGHT), keep BULK_CONTROL_MAX_IN_FLIGHT commands in flight.
+ */
 export async function controlAllDevices(
   devices: EvonInstance[],
   method: string,
   params: unknown[] = []
 ): Promise<string[]> {
-  return Promise.all(
-    devices.map(async (device) => {
-      try {
-        await callMethod(device.ID, method, params);
-        return `${device.Name}: success`;
-      } catch (error: unknown) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        return `${device.Name}: failed (${errorMsg})`;
-      }
-    })
-  );
+  return mapWithConcurrency(devices, BULK_CONTROL_MAX_IN_FLIGHT, async (device) => {
+    try {
+      await callMethod(device.ID, method, params);
+      return `${device.Name}: success`;
+    } catch (error: unknown) {
+      const errorMsg = error instanceof Error ? error.message : String(error);
+      return `${device.Name}: failed (${errorMsg})`;
+    }
+  });
 }
 
 // Fetch functions with state
@@ -214,11 +244,11 @@ export async function fetchClimateWithState(): Promise<ClimateWithState[]> {
           id: climate.ID,
           name: details.data.Name || climate.Name,
           setTemperature: details.data.SetTemperature ?? 0,
-          actualTemperature: details.data.ActualTemperature ?? 0,
+          actualTemperature: details.data.ActualTemperature ?? null,
         };
       } catch (error: unknown) {
         const errorMsg = error instanceof Error ? error.message : String(error);
-        return { id: climate.ID, name: climate.Name, setTemperature: 0, actualTemperature: 0, error: errorMsg };
+        return { id: climate.ID, name: climate.Name, setTemperature: 0, actualTemperature: null, error: errorMsg };
       }
     })
   );
@@ -253,14 +283,17 @@ export async function fetchRadiatorsWithState(): Promise<RadiatorWithState[]> {
     radiators.map(async (radiator) => {
       try {
         const details = await apiRequest<BathroomRadiatorState>(`/instances/${sanitizeId(radiator.ID)}`);
-        // NextSwitchPoint is in hours-and-fraction format (e.g. 1.5 = 1 hour 30 minutes)
-        const hoursRemaining = details.data.NextSwitchPoint ?? -1;
+        // NextSwitchPoint is the time left in minutes, with a fraction (29.5 = 29 min
+        // 30 s; DEVELOPMENT.md, switch.py). Shown as M:SS.
+        const minutesRemaining = details.data.NextSwitchPoint ?? -1;
+        const wholeMinutes = Math.floor(minutesRemaining);
+        const seconds = Math.floor((minutesRemaining % 1) * 60).toString().padStart(2, "0");
         return {
           id: radiator.ID,
           name: details.data.Name || radiator.Name,
           isOn: details.data.Output ?? false,
-          timeRemaining: hoursRemaining > 0 ? `${Math.floor(hoursRemaining)}:${Math.floor((hoursRemaining % 1) * 60).toString().padStart(2, '0')}` : null,
-          timeRemainingMins: hoursRemaining > 0 ? Math.round(hoursRemaining * 10) / 10 : null,
+          timeRemaining: minutesRemaining > 0 ? `${wholeMinutes}:${seconds}` : null,
+          timeRemainingMins: minutesRemaining > 0 ? Math.round(minutesRemaining * 10) / 10 : null,
           durationMins: details.data.EnableForMins ?? 30,
           permanentlyOn: details.data.PermanentlyOn ?? false,
           permanentlyOff: details.data.PermanentlyOff ?? false,

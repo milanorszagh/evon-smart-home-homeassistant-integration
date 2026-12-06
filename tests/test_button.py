@@ -89,8 +89,11 @@ class TestEvonSceneButton:
         btn = EvonSceneButton(_make_coordinator(), "System.Scene1", "Movie Night", _make_entry(), api)
         from homeassistant.exceptions import HomeAssistantError
 
-        with pytest.raises(HomeAssistantError, match="Failed to execute scene"):
+        with pytest.raises(HomeAssistantError) as exc_info:
             await btn.async_press()
+        assert exc_info.value.translation_domain == "evon"
+        assert exc_info.value.translation_key == "scene_failed"
+        assert exc_info.value.translation_placeholders == {"name": "Movie Night", "error": "fail"}
 
 
 @requires_ha_test_framework
@@ -117,7 +120,7 @@ class TestEvonIntercomDoorButton:
     def test_device_info_is_the_intercom_device(self):
         info = self._btn().device_info
         assert info is not None
-        assert ("evon", "Intercom2N1000") in info["identifiers"]
+        assert ("evon", "Intercom2N1000") in info.identifiers
 
     @pytest.mark.asyncio
     async def test_press_opens_door(self):
@@ -142,8 +145,11 @@ class TestEvonIntercomDoorButton:
         api.open_intercom_door.side_effect = EvonApiError("fail")
         from homeassistant.exceptions import HomeAssistantError
 
-        with pytest.raises(HomeAssistantError, match="Failed to open door"):
+        with pytest.raises(HomeAssistantError) as exc_info:
             await self._btn(api).async_press()
+        assert exc_info.value.translation_domain == "evon"
+        assert exc_info.value.translation_key == "open_door_failed"
+        assert exc_info.value.translation_placeholders["error"] == "fail"
 
 
 @requires_ha_test_framework
@@ -168,7 +174,7 @@ class TestEvonSecurityDoorOpenButton:
         assert self._btn().entity_registry_enabled_default is False
 
     def test_device_info_is_the_door_device(self):
-        assert ("evon", "Door7586") in self._btn().device_info["identifiers"]
+        assert ("evon", "Door7586") in self._btn().device_info.identifiers
 
     @pytest.mark.asyncio
     async def test_press_opens_via_linked_intercom(self):
@@ -253,8 +259,11 @@ class TestEvonIdentifyButton:
         )
         from homeassistant.exceptions import HomeAssistantError
 
-        with pytest.raises(HomeAssistantError, match="Failed to identify light"):
+        with pytest.raises(HomeAssistantError) as exc_info:
             await btn.async_press()
+        assert exc_info.value.translation_domain == "evon"
+        assert exc_info.value.translation_key == "identify_failed"
+        assert exc_info.value.translation_placeholders == {"name": "Living Light", "error": "fail"}
 
     @pytest.mark.asyncio
     async def test_press_uses_animation_delay(self):
@@ -299,7 +308,7 @@ class TestEvonIdentifyButton:
 
 
 # =============================================================================
-# Integration tests (require pytest-homeassistant-custom-component)
+# Integration tests (require pytest-homeassistant)
 # =============================================================================
 
 

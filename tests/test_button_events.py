@@ -505,7 +505,9 @@ class TestButtonPressDetection:
 
         mock_timer.cancel.assert_called()
 
-        callback.assert_called_once_with("btn1", entity_data, "long_press")
+        # The click before the hold is reported first, then the long press; the
+        # pending click timer is cancelled so it cannot fire a second time.
+        assert [c.args[2] for c in callback.call_args_list] == ["single_press", "long_press"]
 
     def test_cow_relookup_in_timeout(self):
         """Timeout with different entity_data should use the provided data."""
@@ -630,12 +632,160 @@ class TestButtonPressDetection:
             mock_time.return_value = 0.55
             detector.handle_event("btn1", entity_data, False)
 
-        # All timer calls should use 1.4s delay
-        for call in scheduler.call_args_list:
-            assert call[0][0] == 1.4
+        # Every click-decision timer uses the configured 1.4 s delay (the only other
+        # timer is the lost-release fallback armed by the second press-down).
+        from custom_components.evon.coordinator.button_press import STALE_PRESS_TIMEOUT
+
+        delays = [call[0][0] for call in scheduler.call_args_list]
+        assert delays[-1] == 1.4
+        assert all(d in (1.4, STALE_PRESS_TIMEOUT) for d in delays)
+        assert delays.count(1.4) == 2
 
         detector.timeout("btn1", entity_data)
         callback.assert_called_once_with("btn1", entity_data, "double_press")
+
+
+class _FakeLoop:
+    """Fake clock + loop.call_later that fires due timers in order."""
+
+    class _Handle:
+        def __init__(self, when, callback, args):
+            self.when, self.callback, self.args = when, callback, args
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True
+
+    def __init__(self):
+        self.now = 0.0
+        self.handles: list = []
+
+    def call_later(self, delay, callback, *args):
+        handle = self._Handle(self.now + delay, callback, args)
+        self.handles.append(handle)
+        return handle
+
+    def advance(self, to: float) -> None:
+        while True:
+            due = [h for h in self.handles if not h.cancelled and h.when <= to]
+            if not due:
+                break
+            handle = min(due, key=lambda h: h.when)
+            handle.cancelled = True
+            self.now = handle.when
+            handle.callback(*handle.args)
+        self.now = to
+
+
+class TestButtonPressRealTimers:
+    """Detector driven by a fake scheduler whose timers actually fire.
+
+    The detector's production path is the timer → on_timeout → timeout() chain,
+    so these tests never call timeout() by hand.
+    """
+
+    def _run(self, events, double_click_delay=0.8, until=10.0):
+        from custom_components.evon.coordinator.button_press import ButtonPressDetector
+
+        loop = _FakeLoop()
+        fired: list[tuple[float, str]] = []
+        entity_data = {"id": "btn1", "name": "Button"}
+        detector = None
+
+        def on_timeout(instance_id):
+            detector.timeout(instance_id, entity_data)
+
+        detector = ButtonPressDetector(
+            on_press=lambda iid, data, press: fired.append((round(loop.now, 3), press)),
+            schedule_timer=loop.call_later,
+            on_timeout=on_timeout,
+            double_click_delay=double_click_delay,
+        )
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            for when, is_on in events:
+                loop.advance(when)
+                detector.handle_event("btn1", entity_data, is_on)
+            loop.advance(until)
+        return fired, detector, loop
+
+    def test_single_press(self):
+        fired, _, _ = self._run([(0.0, True), (0.19, False)])
+        assert fired == [(0.99, "single_press")]
+
+    @pytest.mark.parametrize(
+        "events",
+        [
+            [(0.0, True), (0.2, True), (0.4, False)],  # True, True, False
+            [(0.0, True), (0.2, False), (0.4, False)],  # True, False, False
+            [(0.0, True), (0.15, False), (0.3, True), (0.45, False)],  # standard 4-event
+            [(0.0, False), (0.2, True), (0.4, False)],  # False, True, False (swallowed True)
+        ],
+        ids=["TTF", "TFF", "TFTF", "FTF"],
+    )
+    def test_documented_double_press_patterns(self, events):
+        fired, _, _ = self._run(events)
+        assert [press for _, press in fired] == ["double_press"]
+
+    def test_second_press_held_past_window_is_one_double_press(self):
+        """COORD-4: the press-down of the second click cancels the pending timer;
+        the release re-arms it. Before the fix: single at 1.0 and single at 2.1."""
+        fired, _, _ = self._run([(0.0, True), (0.2, False), (0.7, True), (1.3, False)])
+        assert fired == [(2.1, "double_press")]
+
+    def test_click_then_long_hold_reports_the_click_and_the_long_press(self):
+        """A click followed within the window by a long hold is two gestures: the
+        click must not be swallowed by the long press (REVIEW-D2; behaviour before
+        COORD-4 was single, then long)."""
+        fired, _, _ = self._run([(0.0, True), (0.2, False), (0.5, True), (2.5, False)])
+        assert [press for _, press in fired] == ["single_press", "long_press"]
+
+    def test_lost_release_does_not_turn_a_later_press_into_a_double(self):
+        """If the controller drops the release of the second press-down, the pending
+        click is reported by a stale-press fallback and the leftover state is
+        cleared, so a much later ordinary press is a single press (REVIEW-D2)."""
+        fired, _, _ = self._run(
+            [(0.0, True), (0.2, False), (0.5, True), (30.0, True), (30.2, False)],
+            until=40.0,
+        )
+        assert [press for _, press in fired] == ["single_press", "single_press"]
+
+    def test_duplicate_release_after_long_press_is_ignored(self):
+        """COORD-5: a repeated IsOn=False right after a long press is not a click."""
+        fired, _, _ = self._run([(0.0, True), (2.0, False), (2.1, False)])
+        assert fired == [(2.0, "long_press")]
+
+    def test_hold_of_exactly_the_threshold_is_a_long_press(self):
+        """BUTTON_LONG_PRESS_THRESHOLD is the minimum hold for a long press."""
+        from custom_components.evon.const import BUTTON_LONG_PRESS_THRESHOLD
+
+        fired, _, _ = self._run([(0.0, True), (BUTTON_LONG_PRESS_THRESHOLD, False)])
+        assert [press for _, press in fired] == ["long_press"]
+
+    def test_hold_just_below_the_threshold_is_a_single_press(self):
+        from custom_components.evon.const import BUTTON_LONG_PRESS_THRESHOLD
+
+        fired, _, _ = self._run([(0.0, True), (BUTTON_LONG_PRESS_THRESHOLD - 0.01, False)])
+        assert [press for _, press in fired] == ["single_press"]
+
+    def test_cancel_all_timers_stops_the_pending_press(self):
+        from custom_components.evon.coordinator.button_press import ButtonPressDetector
+
+        loop = _FakeLoop()
+        fired = []
+        detector = ButtonPressDetector(
+            on_press=lambda *args: fired.append(args),
+            schedule_timer=loop.call_later,
+            on_timeout=lambda iid: detector.timeout(iid, {}),
+            double_click_delay=0.8,
+        )
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            detector.handle_event("btn1", {}, True)
+            loop.advance(0.1)
+            detector.handle_event("btn1", {}, False)
+            detector.cancel_all_timers()
+            loop.advance(5.0)
+        assert fired == []
+        assert detector.state == {}
 
 
 # --- async_setup_entry Tests ---

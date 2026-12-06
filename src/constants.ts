@@ -95,6 +95,10 @@ export const RESOURCE_URIS = {
 } as const;
 
 export const API_TIMEOUT_MS = 10000;
+// Commands kept in flight by the *_all tools. The controller executes a session's
+// requests one after another (AGENTS.md Note #6); more in flight only makes the tail
+// of a batch time out. Same value as the HA integration's WS_CONTROL_MAX_IN_FLIGHT.
+export const BULK_CONTROL_MAX_IN_FLIGHT = 2;
 // WebSocket liveness (issue #12): ping every WS_HEARTBEAT_INTERVAL_MS, terminate
 // the socket when no pong arrives within WS_PONG_TIMEOUT_MS, then try a single
 // reconnect after WS_HEARTBEAT_RECONNECT_DELAY_MS. Matches the HA integration's

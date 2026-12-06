@@ -83,5 +83,6 @@ else
     echo ""
     echo "To apply changes:"
     echo "  - Restart HA: ./scripts/ha-deploy.sh restart"
-    echo "  - Or reload the integration from HA UI"
+    echo "  - A reload from the HA UI is NOT enough for Python changes (it re-uses the"
+    echo "    already-imported modules); reload only applies option changes"
 fi

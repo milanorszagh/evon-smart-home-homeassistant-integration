@@ -583,3 +583,91 @@ class TestRecheckFireLogLevel:
         recheck_records = [r for r in caplog.records if "Post-command recheck firing" in r.message]
         assert len(recheck_records) == 1
         assert recheck_records[0].levelno == logging.INFO
+
+
+class TestRecheckKeptWhenTimestampDisappears:
+    """MUT-28: only a *newer* WS timestamp proves liveness."""
+
+    def test_pruned_timestamp_does_not_cancel_recheck(self):
+        """The poll prunes WS timestamps of entities missing from its result
+        (coordinator `_ws_update_timestamps` filter). A snapshot of 42.0 followed by
+        None is not a WS confirmation: the lost command must still be re-polled."""
+        from custom_components.evon.base_entity import EvonEntity
+
+        coordinator = MagicMock()
+        coordinator.get_ws_update_timestamp = MagicMock(return_value=42.0)
+        entity = EvonEntity(coordinator, "light_1", "Test Light", "", MagicMock())
+        entity._entity_type = "lights"
+        entity.hass = MagicMock()
+        cancel_handle = MagicMock()
+
+        with patch("custom_components.evon.base_entity.async_call_later", return_value=cancel_handle):
+            entity._schedule_post_command_recheck()
+        coordinator.get_ws_update_timestamp.return_value = None
+        entity._cancel_post_command_recheck_if_data_changed()
+
+        cancel_handle.assert_not_called()
+        assert entity._recheck_cancel is cancel_handle
+
+
+def _platform_entity(kind):
+    """Build a real platform entity with a MagicMock coordinator.
+
+    Returns (entity, set_optimistic, device_value) where ``set_optimistic`` puts the
+    entity into an unconfirmed optimistic state and ``device_value`` reads the
+    property that must fall back to the device state once the backstop expires.
+    """
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = True
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    entry.options = {}
+    if kind == "light":
+        from custom_components.evon.light import EvonLight
+
+        coordinator.get_entity_data = MagicMock(return_value={"is_on": False, "brightness": 0})
+        entity = EvonLight(coordinator, "light_1", "L", "", entry, MagicMock())
+        return entity, lambda: setattr(entity, "_optimistic_is_on", True), lambda: entity.is_on, False
+    if kind == "climate":
+        from custom_components.evon.climate import EvonClimate
+
+        coordinator.get_entity_data = MagicMock(
+            return_value={"is_on": True, "is_cooling": False, "mode_saved": 4, "target_temperature": 22.0}
+        )
+        entity = EvonClimate(coordinator, "climate_1", "C", "", entry, MagicMock())
+        return entity, lambda: setattr(entity, "_optimistic_preset", "eco"), lambda: entity.preset_mode, "comfort"
+    if kind == "radiator":
+        from custom_components.evon.switch import EvonBathroomRadiatorSwitch
+
+        coordinator.get_entity_data = MagicMock(return_value={"is_on": False, "time_remaining": -1})
+        entity = EvonBathroomRadiatorSwitch(coordinator, "rad_1", "R", "", entry, MagicMock())
+        return entity, lambda: setattr(entity, "_optimistic_is_on", True), lambda: entity.is_on, False
+    if kind == "home_state":
+        from custom_components.evon.select import EvonHomeStateSelect
+
+        coordinator.get_home_states = MagicMock(return_value=[{"id": "HomeStateAtHome"}, {"id": "HomeStateNight"}])
+        coordinator.get_active_home_state = MagicMock(return_value="HomeStateAtHome")
+        entity = EvonHomeStateSelect(coordinator, entry, MagicMock())
+        return entity, lambda: setattr(entity, "_optimistic_option", "night"), lambda: entity.current_option, "at_home"
+    from custom_components.evon.select import EvonSeasonModeSelect
+
+    coordinator.get_season_mode = MagicMock(return_value=False)
+    entity = EvonSeasonModeSelect(coordinator, entry, MagicMock())
+    return entity, lambda: setattr(entity, "_optimistic_option", "cooling"), lambda: entity.current_option, "heating"
+
+
+@pytest.mark.parametrize("kind", ["light", "climate", "radiator", "home_state", "season_mode"])
+def test_backstop_returns_device_state_after_timeout(kind):
+    """An optimistic value no update ever confirms is dropped after
+    OPTIMISTIC_STATE_TIMEOUT and the property reads the device state again."""
+    entity, set_optimistic, read, device_value = _platform_entity(kind)
+    set_optimistic()
+    entity._optimistic_state_set_at = time.monotonic()
+    assert read() != device_value  # optimistic value shown inside the window
+
+    entity._optimistic_state_set_at = time.monotonic() - OPTIMISTIC_STATE_TIMEOUT - 1
+
+    assert read() == device_value
+    assert entity._optimistic_state_set_at is None

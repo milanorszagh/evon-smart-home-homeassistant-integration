@@ -51,36 +51,6 @@ class TestServiceConstants:
             assert key.replace("_", "").lower() in value.lower()
 
 
-class TestServiceValidation:
-    """Test service parameter validation."""
-
-    def test_valid_home_states(self):
-        """Test valid home state values."""
-        valid_states = ["at_home", "night", "work", "holiday"]
-        for state in valid_states:
-            assert state in HOME_STATE_MAP
-
-    def test_invalid_home_state(self):
-        """Test invalid home state not in map."""
-        assert "invalid" not in HOME_STATE_MAP
-        assert "away" not in HOME_STATE_MAP
-        assert "" not in HOME_STATE_MAP
-
-    def test_valid_season_modes(self):
-        """Test valid season mode values."""
-        valid_modes = ["heating", "cooling"]
-        assert "heating" in valid_modes
-        assert "cooling" in valid_modes
-
-    def test_season_mode_to_bool(self):
-        """Test season mode string to bool conversion logic."""
-        # This mirrors the conversion in __init__.py handle_set_season_mode
-        mode_cooling = "cooling"
-        mode_heating = "heating"
-        assert (mode_cooling == "cooling") is True
-        assert (mode_heating == "cooling") is False
-
-
 @requires_ha_test_framework
 class TestServiceIntegration:
     """Integration tests for Evon services."""
@@ -368,6 +338,8 @@ class TestServiceIntegration:
         """
         from unittest.mock import AsyncMock, patch
 
+        from homeassistant.exceptions import ConfigEntryError
+
         from custom_components.evon import async_unload_entry
 
         mock_config_entry_v2.add_to_hass(hass)
@@ -376,15 +348,50 @@ class TestServiceIntegration:
 
         entry_data = hass.data["evon"][mock_config_entry_v2.entry_id]
 
-        with patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)):
-            result = await async_unload_entry(hass, mock_config_entry_v2)
+        with (
+            patch.object(hass.config_entries, "async_unload_platforms", AsyncMock(return_value=False)),
+            pytest.raises(ConfigEntryError),
+        ):
+            await async_unload_entry(hass, mock_config_entry_v2)
 
-        assert result is False
         # Entry must still be present and usable.
         assert mock_config_entry_v2.entry_id in hass.data["evon"]
         # API/WS must NOT have been torn down (credentials intact for continued use).
         mock_evon_api_class.close.assert_not_called()
         # unloading flag must be reset so services don't skip the entry forever.
+        assert entry_data.get("unloading") is False
+
+    async def test_platform_unload_exception_does_not_leave_zombie(
+        self, hass, mock_config_entry_v2, mock_evon_api_class
+    ):
+        """An exception other than ConfigEntryError from a platform unload must also roll back.
+
+        The entry stays loaded, so the unloading flag must be reset and the API kept.
+        """
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.exceptions import HomeAssistantError
+
+        from custom_components.evon import async_unload_entry
+
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        entry_data = hass.data["evon"][mock_config_entry_v2.entry_id]
+
+        with (
+            patch.object(
+                hass.config_entries,
+                "async_unload_platforms_or_raise",
+                AsyncMock(side_effect=HomeAssistantError("boom")),
+            ),
+            pytest.raises(HomeAssistantError),
+        ):
+            await async_unload_entry(hass, mock_config_entry_v2)
+
+        assert mock_config_entry_v2.entry_id in hass.data["evon"]
+        mock_evon_api_class.close.assert_not_called()
         assert entry_data.get("unloading") is False
 
     @pytest.mark.asyncio
@@ -467,3 +474,333 @@ class TestBulkServiceIdValidation:
         assert ".." not in called_ids
         # Legit lights were still processed (the filter didn't nuke everything).
         assert called_ids, "expected at least one legitimate light to be turned off"
+
+
+@requires_ha_test_framework
+class TestSetupRollback:
+    """A failure late in async_setup_entry must not leave a half-set-up entry behind (SETUP-1)."""
+
+    @pytest.fixture
+    def ws_client(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        client = MagicMock()
+        client.start = AsyncMock()
+        client.stop = AsyncMock()
+        client.subscribe_instances = AsyncMock()
+        client.is_connected = False
+        with patch("custom_components.evon.ws_client.EvonWsClient", return_value=client):
+            yield client
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failing_step", ["recordings_dir", "stale_cleanup"])
+    async def test_late_setup_failure_rolls_back(
+        self, hass, mock_config_entry_v2, mock_evon_api_class, ws_client, failing_step
+    ):
+        from contextlib import ExitStack
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.config_entries import ConfigEntryState
+        from pytest_homeassistant.common import MockConfigEntry
+
+        options = dict(mock_config_entry_v2.options)
+        options["http_only"] = False  # the WebSocket is started before the failing step
+        entry = MockConfigEntry(
+            domain="evon",
+            title=mock_config_entry_v2.title,
+            data=dict(mock_config_entry_v2.data),
+            options=options,
+            entry_id=mock_config_entry_v2.entry_id,
+        )
+        entry.add_to_hass(hass)
+
+        with ExitStack() as stack:
+            if failing_step == "recordings_dir":
+                stack.enter_context(
+                    patch(
+                        "custom_components.evon.recordings.prepare_recordings_dir",
+                        side_effect=OSError("read-only file system"),
+                    )
+                )
+            else:
+                stack.enter_context(
+                    patch(
+                        "custom_components.evon._async_cleanup_stale_entities",
+                        AsyncMock(side_effect=RuntimeError("registry error")),
+                    )
+                )
+            assert not await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done()
+
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        # The WebSocket that was started must have been stopped again ...
+        ws_client.start.assert_awaited_once()
+        ws_client.stop.assert_awaited()
+        # ... and the services must not see a dead entry.
+        assert entry.entry_id not in hass.data.get("evon", {})
+        assert not hass.services.has_service("evon", SERVICE_REFRESH)
+        # Platforms forwarded before the failure must not keep entities.
+        for entity_id in hass.states.async_entity_ids("light"):
+            state = hass.states.get(entity_id)
+            assert state.state == "unavailable", entity_id
+            assert state.attributes.get("restored") is True, entity_id
+
+
+# Services whose result the WebSocket pushes (lights/blinds/climates/home states).
+WS_PUSHED_SERVICES = [
+    ("set_home_state", {"state": "night"}),
+    ("all_lights_off", {}),
+    ("all_blinds_close", {}),
+    ("all_blinds_open", {}),
+    ("all_climate_comfort", {}),
+    ("all_climate_eco", {}),
+    ("all_climate_away", {}),
+]
+
+
+@requires_ha_test_framework
+class TestServiceRefreshAfterCommand:
+    """SETUP-8: no forced full poll after a command while the WebSocket delivers the result.
+
+    One safety-net poll saturates the controller for ~5 s (AGENTS.md Note #7) and
+    queues behind the command it is meant to confirm (Note #6).
+    """
+
+    @pytest.fixture
+    async def coordinator(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return hass.data["evon"][mock_config_entry_v2.entry_id]["coordinator"]
+
+    @staticmethod
+    def _patch_ws(coordinator, connected):
+        from unittest.mock import PropertyMock, patch
+
+        return patch.object(type(coordinator), "ws_connected", new_callable=PropertyMock, return_value=connected)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "data"), WS_PUSHED_SERVICES, ids=[s for s, _ in WS_PUSHED_SERVICES])
+    async def test_no_forced_poll_while_ws_connected(self, hass, coordinator, service, data):
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, True), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", service, data, blocking=True)
+
+        refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("service", "data"), WS_PUSHED_SERVICES, ids=[s for s, _ in WS_PUSHED_SERVICES])
+    async def test_forced_poll_without_ws(self, hass, coordinator, service, data):
+        """HTTP-only mode (or WS down): the poll is the only way to see the result."""
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, False), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", service, data, blocking=True)
+
+        refresh.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_season_mode_still_polls_with_ws(self, hass, coordinator):
+        """The global season flag (Base.ehThermostat.IsCool) is poll-only, so keep the refresh."""
+        from unittest.mock import AsyncMock, patch
+
+        with self._patch_ws(coordinator, True), patch.object(coordinator, "async_refresh", AsyncMock()) as refresh:
+            await hass.services.async_call("evon", "set_season_mode", {"mode": "cooling"}, blocking=True)
+
+        refresh.assert_awaited_once()
+
+
+def _ws_entry(entry_id="ws_entry", host=None):
+    """A config entry with the WebSocket enabled (the client itself is mocked)."""
+    from pytest_homeassistant.common import MockConfigEntry
+
+    from tests.conftest import TEST_HOST, TEST_PASSWORD, TEST_USERNAME
+
+    return MockConfigEntry(
+        domain="evon",
+        title=f"Evon ({host or TEST_HOST})",
+        data={
+            "connection_type": "local",
+            "host": host or TEST_HOST,
+            "username": TEST_USERNAME,
+            "password": TEST_PASSWORD,
+        },
+        options={"scan_interval": 30, "sync_areas": False, "non_dimmable_lights": [], "http_only": False},
+        entry_id=entry_id,
+    )
+
+
+@pytest.fixture
+def mocked_ws_client():
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    client = MagicMock()
+    client.start = AsyncMock()
+    client.stop = AsyncMock()
+    client.subscribe_instances = AsyncMock()
+    client.is_connected = False
+    with patch("custom_components.evon.ws_client.EvonWsClient", return_value=client) as cls:
+        client.cls = cls
+        yield client
+
+
+@requires_ha_test_framework
+class TestReconnectWebsocketService:
+    """Service-level smoke test with the WebSocket enabled (audit gap 7).
+
+    What the new client subscribes to is the coordinator's concern (COORD-1).
+    """
+
+    @pytest.mark.asyncio
+    async def test_reconnect_restarts_the_client(self, hass, mock_evon_api_class, mocked_ws_client):
+        from tests.conftest import TEST_HOST
+
+        entry = _ws_entry()
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert mocked_ws_client.start.await_count == 1
+        assert mocked_ws_client.cls.call_count == 1
+
+        await hass.services.async_call("evon", "reconnect_websocket", {}, blocking=True)
+
+        mocked_ws_client.stop.assert_awaited_once()
+        assert mocked_ws_client.start.await_count == 2
+        # A fresh client for the same local controller
+        assert mocked_ws_client.cls.call_count == 2
+        kwargs = mocked_ws_client.cls.call_args.kwargs
+        assert kwargs["host"] == TEST_HOST
+        assert kwargs["is_remote"] is False
+
+    @pytest.mark.asyncio
+    async def test_reconnect_failure_is_logged_not_raised(self, hass, mock_evon_api_class, mocked_ws_client, caplog):
+        entry = _ws_entry()
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        mocked_ws_client.start.side_effect = RuntimeError("login refused")
+
+        await hass.services.async_call("evon", "reconnect_websocket", {}, blocking=True)
+
+        assert "Failed to reconnect WebSocket" in caplog.text
+
+
+@requires_ha_test_framework
+class TestSecondConfigEntry:
+    """Two entries: services registered once, removed only with the last entry (audit gap 10)."""
+
+    @pytest.mark.asyncio
+    async def test_services_survive_until_last_entry_unloads(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        from pytest_homeassistant.common import MockConfigEntry
+
+        from custom_components.evon.const import DOMAIN
+
+        second = MockConfigEntry(
+            domain=DOMAIN,
+            title="Evon (second)",
+            data={**mock_config_entry_v2.data, "host": "http://192.168.1.101"},
+            options=dict(mock_config_entry_v2.options),
+            entry_id="second_entry",
+        )
+        mock_config_entry_v2.add_to_hass(hass)
+        second.add_to_hass(hass)
+        from homeassistant.config_entries import ConfigEntryState
+
+        # Setting up the integration sets up every entry of the domain
+        assert await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        assert second.state is ConfigEntryState.LOADED
+        assert set(hass.data[DOMAIN]) >= {mock_config_entry_v2.entry_id, second.entry_id}
+
+        # A service acts on every loaded entry
+        await hass.services.async_call(DOMAIN, "all_climate_eco", {}, blocking=True)
+        assert mock_evon_api_class.all_climate_eco.await_count == 2
+
+        await hass.config_entries.async_unload(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        assert hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+        assert mock_config_entry_v2.entry_id not in hass.data[DOMAIN]
+
+        await hass.services.async_call(DOMAIN, "all_climate_eco", {}, blocking=True)
+        assert mock_evon_api_class.all_climate_eco.await_count == 3
+
+        await hass.config_entries.async_unload(second.entry_id)
+        await hass.async_block_till_done()
+        assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH)
+
+
+@requires_ha_test_framework
+class TestAdminOnlyServices:
+    """evon.refresh and evon.reconnect_websocket force a full poll / WS re-login (SETUP-15).
+
+    Calling them in a loop keeps the controller saturated, so only admins may call them.
+    The device services stay available to every user (they match the device control
+    those users already have).
+    """
+
+    @pytest.fixture
+    async def loaded_entry(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+        return mock_config_entry_v2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("service", [SERVICE_REFRESH, SERVICE_RECONNECT_WEBSOCKET])
+    async def test_non_admin_is_refused(self, hass, loaded_entry, hass_read_only_user, service):
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.core import Context
+        from homeassistant.exceptions import Unauthorized
+
+        coordinator = hass.data["evon"][loaded_entry.entry_id]["coordinator"]
+        with (
+            patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as mock_refresh,
+            pytest.raises(Unauthorized),
+        ):
+            await hass.services.async_call(
+                "evon", service, {}, blocking=True, context=Context(user_id=hass_read_only_user.id)
+            )
+        mock_refresh.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_admin_may_refresh(self, hass, loaded_entry, hass_admin_user):
+        from unittest.mock import AsyncMock, patch
+
+        from homeassistant.core import Context
+
+        coordinator = hass.data["evon"][loaded_entry.entry_id]["coordinator"]
+        with patch.object(coordinator, "async_refresh", new_callable=AsyncMock) as mock_refresh:
+            await hass.services.async_call(
+                "evon", SERVICE_REFRESH, {}, blocking=True, context=Context(user_id=hass_admin_user.id)
+            )
+        mock_refresh.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_admin_may_reconnect_websocket(self, hass, loaded_entry, hass_admin_user):
+        from homeassistant.core import Context
+
+        # http_only entry: the handler runs and skips the reconnect without error.
+        await hass.services.async_call(
+            "evon", SERVICE_RECONNECT_WEBSOCKET, {}, blocking=True, context=Context(user_id=hass_admin_user.id)
+        )
+
+    @pytest.mark.asyncio
+    async def test_device_services_stay_open_to_non_admins(
+        self, hass, loaded_entry, mock_evon_api_class, hass_read_only_user
+    ):
+        from homeassistant.core import Context
+
+        await hass.services.async_call(
+            "evon", "all_climate_eco", {}, blocking=True, context=Context(user_id=hass_read_only_user.id)
+        )
+        mock_evon_api_class.all_climate_eco.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_admin_services_removed_on_unload(self, hass, loaded_entry):
+        await hass.config_entries.async_unload(loaded_entry.entry_id)
+        await hass.async_block_till_done()
+
+        assert not hass.services.has_service("evon", SERVICE_REFRESH)
+        assert not hass.services.has_service("evon", SERVICE_RECONNECT_WEBSOCKET)

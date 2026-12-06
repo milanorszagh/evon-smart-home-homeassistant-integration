@@ -10,7 +10,12 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, ServiceCall, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -18,6 +23,7 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
 from .api import EvonApi, EvonAuthError, EvonRateLimitError, validate_instance_id
@@ -61,7 +67,7 @@ from .const import (
     HOME_STATE_MAP,
     MAX_RECORDING_DURATION,
     MIN_RECORDING_DURATION,
-    REPAIR_CONFIG_MIGRATION,
+    RECORDING_SHUTDOWN_TIMEOUT,
     REPAIR_CONNECTION_FAILED,
     REPAIR_RELAY_MIGRATED,
     REPAIR_STALE_ENTITIES_CLEANED,
@@ -93,8 +99,48 @@ START_RECORDING_SCHEMA = vol.Schema(
     }
 )
 STOP_RECORDING_SCHEMA = vol.Schema({vol.Required("entity_id"): cv.entity_id})
+# Invalid input fails the call (automations see the error) instead of being logged
+# and reported as success.
+SET_HOME_STATE_SCHEMA = vol.Schema({vol.Required("state"): vol.All(cv.string, vol.In(list(HOME_STATE_MAP)))})
+SET_SEASON_MODE_SCHEMA = vol.Schema({vol.Required("mode"): vol.All(cv.string, vol.In(["heating", "cooling"]))})
 
 _LOGGER = logging.getLogger(__name__)
+
+
+class _ServiceOutcome:
+    """Count the API calls a service attempted, to fail it when none succeeded (SETUP-7).
+
+    Each failure is still logged as a warning where it happens. Partial failure
+    (at least one call succeeded) keeps the service successful; a service that
+    attempted nothing (no entries, no devices) is not a failure either.
+    """
+
+    def __init__(self, service_name: str) -> None:
+        self.service_name = service_name
+        self.succeeded = 0
+        self.failed = 0
+        self.last_error: Exception | None = None
+
+    def success(self) -> None:
+        self.succeeded += 1
+
+    def failure(self, err: Exception) -> None:
+        self.failed += 1
+        self.last_error = err
+
+    def raise_if_nothing_succeeded(self) -> None:
+        """Raise HomeAssistantError when every attempted call failed.
+
+        The message is translated (I18N-4); the English service display name is kept
+        out of it (HA already shows which action failed) and only logged.
+        """
+        if self.failed and not self.succeeded:
+            _LOGGER.debug("%s: every attempted call failed", self.service_name)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="service_failed",
+                translation_placeholders={"error": str(self.last_error)},
+            )
 
 
 def _apply_debug_logging(entry: ConfigEntry) -> None:
@@ -135,6 +181,19 @@ def _get_service_lock(hass: HomeAssistant) -> asyncio.Lock:
     """
     lock_key = f"{DOMAIN}_service_lock"
     return hass.data.setdefault(lock_key, asyncio.Lock())
+
+
+async def _async_refresh_unless_ws(coordinator: EvonDataUpdateCoordinator) -> None:
+    """Poll after a service command unless the WebSocket delivers the result.
+
+    Lights, blinds, climates and home states are pushed over the WebSocket. A
+    forced full poll would saturate the controller for ~5 s (AGENTS.md Note #7)
+    and queue behind the command it is meant to confirm (Note #6). In HTTP-only
+    mode, or while the WebSocket is down, the poll is the only way to see it.
+    """
+    if coordinator.ws_connected:
+        return
+    await coordinator.async_refresh()
 
 
 async def _async_setup_websocket(
@@ -188,9 +247,57 @@ def _find_camera_entity(hass: HomeAssistant, entity_id: str) -> Any:
     return None
 
 
+def _get_camera_entity_or_raise(hass: HomeAssistant, entity_id: str) -> Any:
+    """Return the Evon camera for a recording service, or fail the call (SETUP-7)."""
+    camera = _find_camera_entity(hass, entity_id)
+    if camera is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="not_evon_camera",
+            translation_placeholders={"entity_id": entity_id},
+        )
+    return camera
+
+
+async def _async_save_active_recordings(hass: HomeAssistant, entry_id: str) -> None:
+    """Stop and save this entry's active camera recordings, time-boxed (MEDIA-6).
+
+    HA does not unload config entries at shutdown, so the camera entities are
+    never removed and a running recording would be lost. Waits at most
+    RECORDING_SHUTDOWN_TIMEOUT so a slow encode cannot hold up the shutdown.
+    """
+    from .camera_recorder import RecordingState
+
+    entry_data = hass.data.get(DOMAIN, {}).get(entry_id)
+    if not isinstance(entry_data, dict):
+        return
+    active = [
+        camera for camera in entry_data.get("cameras", {}).values() if camera.recorder.state != RecordingState.IDLE
+    ]
+    if not active:
+        return
+    try:
+        async with asyncio.timeout(RECORDING_SHUTDOWN_TIMEOUT):
+            results = await asyncio.gather(
+                *(camera.recorder.async_shutdown() for camera in active), return_exceptions=True
+            )
+    except TimeoutError:
+        _LOGGER.warning(
+            "Gave up saving the camera recording of %s after %s s; Home Assistant is stopping",
+            ", ".join(camera.entity_id for camera in active),
+            RECORDING_SHUTDOWN_TIMEOUT,
+        )
+        return
+    for camera, result in zip(active, results, strict=True):
+        if isinstance(result, BaseException):
+            _LOGGER.warning("Saving the camera recording of %s at shutdown failed: %s", camera.entity_id, result)
+
+
 @callback
-def _async_register_hass_stop(hass: HomeAssistant, coordinator: EvonDataUpdateCoordinator) -> CALLBACK_TYPE:
-    """Stop polling and the WebSocket when Home Assistant shuts down.
+def _async_register_hass_stop(
+    hass: HomeAssistant, entry_id: str, coordinator: EvonDataUpdateCoordinator
+) -> CALLBACK_TYPE:
+    """Save recordings, stop polling and the WebSocket when Home Assistant shuts down.
 
     Home Assistant does not unload config entries at shutdown, so neither the
     coordinator's ``async_shutdown`` (bound to entry unload) nor
@@ -208,6 +315,9 @@ def _async_register_hass_stop(hass: HomeAssistant, coordinator: EvonDataUpdateCo
     async def _async_on_hass_stop(_: Event) -> None:
         nonlocal unsub
         unsub = None
+        # Save active camera recordings first (time-boxed); HA has already
+        # cancelled their capture loops, the frames are still buffered.
+        await _async_save_active_recordings(hass, entry_id)
         # Block scheduled and requested refreshes first, then close the WebSocket
         # while HA's shared session is still open. async_shutdown_websocket flags
         # the teardown so the disconnect callback neither opens a repair issue
@@ -225,7 +335,7 @@ def _async_register_hass_stop(hass: HomeAssistant, coordinator: EvonDataUpdateCo
     return _async_unsub
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Set up Evon Smart Home from a config entry."""
     hass.data.setdefault(DOMAIN, {})
 
@@ -314,6 +424,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "last_data": dict(entry.data),
     }
 
+    try:
+        await _async_finish_setup(hass, entry, coordinator, configuration_url, use_websocket)
+    except Exception:
+        # Roll back what is already running: HA only runs the entry's on-unload
+        # callbacks after a failed setup, which neither stops the WebSocket nor
+        # removes the hass.data entry the services iterate over.
+        await _async_rollback_setup(hass, entry, coordinator, api)
+        raise
+
+
+async def _async_finish_setup(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: EvonDataUpdateCoordinator,
+    configuration_url: str,
+    use_websocket: bool,
+) -> None:
+    """Run the setup steps that follow the first refresh (see async_setup_entry)."""
     # Weather station: poll-only, read on its own short timer (see coordinator)
     coordinator.async_start_weather_polling()
 
@@ -382,12 +510,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         async def handle_set_home_state(call: ServiceCall) -> None:
             """Handle the set home state service call."""
-            state = call.data.get("state")
-            if not state or state not in HOME_STATE_MAP:
-                _LOGGER.error("Invalid home state: %s", state)
-                return
+            state = call.data["state"]  # validated by SET_HOME_STATE_SCHEMA
             evon_state = HOME_STATE_MAP[state]
             _LOGGER.info("Set home state service called: %s -> %s", state, evon_state)
+            outcome = _ServiceOutcome("Set home state")
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).values())
                 for entry_data in entries:
@@ -398,17 +524,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             await entry_data["api"].activate_home_state(evon_state)
                         except Exception as err:
                             _LOGGER.warning("Failed to set home state: %s", err)
+                            outcome.failure(err)
+                        else:
+                            outcome.success()
                     if "coordinator" in entry_data:
-                        await entry_data["coordinator"].async_refresh()
+                        await _async_refresh_unless_ws(entry_data["coordinator"])
+            outcome.raise_if_nothing_succeeded()
 
         async def handle_set_season_mode(call: ServiceCall) -> None:
             """Handle the set season mode service call."""
-            mode = call.data.get("mode")
-            if mode not in ("heating", "cooling"):
-                _LOGGER.error("Invalid season mode: %s", mode)
-                return
+            mode = call.data["mode"]  # validated by SET_SEASON_MODE_SCHEMA
             is_cooling = mode == "cooling"
             _LOGGER.info("Set season mode service called: %s", mode)
+            outcome = _ServiceOutcome("Set season mode")
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).values())
                 for entry_data in entries:
@@ -419,8 +547,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             await entry_data["api"].set_season_mode(is_cooling)
                         except Exception as err:
                             _LOGGER.warning("Failed to set season mode: %s", err)
+                            outcome.failure(err)
+                        else:
+                            outcome.success()
                     if "coordinator" in entry_data:
+                        # Always poll: the global season flag (Base.ehThermostat.IsCool)
+                        # is not pushed over the WebSocket.
                         await entry_data["coordinator"].async_refresh()
+            outcome.raise_if_nothing_succeeded()
 
         async def _bulk_api_call(
             service_name: str,
@@ -428,6 +562,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ) -> None:
             """Execute a bulk API method across all entries."""
             _LOGGER.info("%s service called", service_name)
+            outcome = _ServiceOutcome(service_name)
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).items())
                 for _entry_id, entry_data in entries:
@@ -444,7 +579,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         await getattr(api, api_method)()
                     except Exception as err:
                         _LOGGER.warning("Failed %s: %s", service_name, err)
-                    await coordinator.async_refresh()
+                        outcome.failure(err)
+                    else:
+                        outcome.success()
+                    await _async_refresh_unless_ws(coordinator)
+            outcome.raise_if_nothing_succeeded()
 
         async def _bulk_entity_call(
             service_name: str,
@@ -457,9 +596,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
             With ``group_method`` the controller's own group command (one request) is
             tried first per entry; the per-entity loop is the fallback when it fails
-            (older controller without the group object, HTTP 404, ...).
+            (older controller without the group object, HTTP 404, ...). A failed
+            group command counts as a failed call; a fallback call that succeeds
+            makes the service successful.
             """
             _LOGGER.info("%s service called", service_name)
+            outcome = _ServiceOutcome(service_name)
             async with _get_service_lock(hass):
                 entries = list(hass.data.get(DOMAIN, {}).items())
                 for _entry_id, entry_data in entries:
@@ -482,8 +624,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 group_method,
                                 err,
                             )
+                            outcome.failure(err)
                         else:
-                            await coordinator.async_refresh()
+                            outcome.success()
+                            await _async_refresh_unless_ws(coordinator)
                             continue
                     if coordinator.data and entity_type in coordinator.data:
                         for entity in list(coordinator.data[entity_type]):
@@ -501,7 +645,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                                 await getattr(api, api_method)(entity_id)
                             except Exception as err:
                                 _LOGGER.warning("Failed %s for %s: %s", service_name, entity_id, err)
-                    await coordinator.async_refresh()
+                                outcome.failure(err)
+                            else:
+                                outcome.success()
+                    await _async_refresh_unless_ws(coordinator)
+            outcome.raise_if_nothing_succeeded()
 
         async def handle_all_lights_off(call: ServiceCall) -> None:
             await _bulk_entity_call(
@@ -532,30 +680,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # entity_id and duration are validated by START_RECORDING_SCHEMA.
             entity_id = call.data["entity_id"]
             duration = call.data.get("duration")
-            entity = hass.states.get(entity_id)
-            if not entity:
-                _LOGGER.error("Entity %s not found", entity_id)
-                return
-            # Find the camera entity object
-            camera_entity = _find_camera_entity(hass, entity_id)
-            if camera_entity:
-                await camera_entity.async_start_recording(duration=duration)
-            else:
-                _LOGGER.error("Camera entity %s not found", entity_id)
+            camera_entity = _get_camera_entity_or_raise(hass, entity_id)
+            await camera_entity.async_start_recording(duration=duration)
 
         async def handle_stop_recording(call: ServiceCall) -> None:
             """Handle the stop recording service call."""
             entity_id = call.data["entity_id"]  # validated by STOP_RECORDING_SCHEMA
-            camera_entity = _find_camera_entity(hass, entity_id)
-            if camera_entity:
-                await camera_entity.async_stop_recording()
-            else:
-                _LOGGER.error("Camera entity %s not found", entity_id)
+            camera_entity = _get_camera_entity_or_raise(hass, entity_id)
+            await camera_entity.async_stop_recording()
 
-        hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
-        hass.services.async_register(DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)
-        hass.services.async_register(DOMAIN, SERVICE_SET_HOME_STATE, handle_set_home_state)
-        hass.services.async_register(DOMAIN, SERVICE_SET_SEASON_MODE, handle_set_season_mode)
+        # Admin only (SETUP-15): each call forces a full poll or a WebSocket re-login;
+        # in a loop that keeps the controller saturated (AGENTS.md Note #7).
+        async_register_admin_service(hass, DOMAIN, SERVICE_REFRESH, handle_refresh)
+        async_register_admin_service(hass, DOMAIN, SERVICE_RECONNECT_WEBSOCKET, handle_reconnect_websocket)
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_HOME_STATE, handle_set_home_state, schema=SET_HOME_STATE_SCHEMA
+        )
+        hass.services.async_register(
+            DOMAIN, SERVICE_SET_SEASON_MODE, handle_set_season_mode, schema=SET_SEASON_MODE_SCHEMA
+        )
         hass.services.async_register(DOMAIN, SERVICE_ALL_LIGHTS_OFF, handle_all_lights_off)
         hass.services.async_register(DOMAIN, SERVICE_ALL_BLINDS_CLOSE, handle_all_blinds_close)
         hass.services.async_register(DOMAIN, SERVICE_ALL_BLINDS_OPEN, handle_all_blinds_open)
@@ -617,9 +760,56 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     # Stop polling and the WebSocket on HA shutdown (entries are not unloaded then)
-    entry.async_on_unload(_async_register_hass_stop(hass, coordinator))
+    entry.async_on_unload(_async_register_hass_stop(hass, entry.entry_id, coordinator))
 
-    return True
+
+async def _async_rollback_setup(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    coordinator: EvonDataUpdateCoordinator,
+    api: EvonApi,
+) -> None:
+    """Undo a setup that failed after the first refresh (SETUP-1).
+
+    Each step is best-effort so the original exception is the one HA reports.
+    """
+    try:
+        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Unloading platforms after a failed setup failed", exc_info=True)
+    try:
+        await coordinator.async_shutdown()
+        await coordinator.async_shutdown_websocket()
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Stopping the WebSocket after a failed setup failed", exc_info=True)
+    try:
+        await api.close()
+    except Exception:  # noqa: BLE001
+        _LOGGER.debug("Closing the API after a failed setup failed", exc_info=True)
+    domain_data = hass.data.get(DOMAIN, {})
+    domain_data.pop(entry.entry_id, None)
+    if not domain_data:
+        _async_remove_services(hass)
+
+
+@callback
+def _async_remove_services(hass: HomeAssistant) -> None:
+    """Unregister every Evon service (when no entry is left)."""
+    for service_name in (
+        SERVICE_REFRESH,
+        SERVICE_RECONNECT_WEBSOCKET,
+        SERVICE_SET_HOME_STATE,
+        SERVICE_SET_SEASON_MODE,
+        SERVICE_ALL_LIGHTS_OFF,
+        SERVICE_ALL_BLINDS_CLOSE,
+        SERVICE_ALL_BLINDS_OPEN,
+        SERVICE_ALL_CLIMATE_COMFORT,
+        SERVICE_ALL_CLIMATE_ECO,
+        SERVICE_ALL_CLIMATE_AWAY,
+        SERVICE_START_RECORDING,
+        SERVICE_STOP_RECORDING,
+    ):
+        hass.services.async_remove(DOMAIN, service_name)
 
 
 def _extract_instance_id_from_unique_id(unique_id: str, entry_id: str) -> str | None:
@@ -663,6 +853,13 @@ def _extract_instance_id_from_unique_id(unique_id: str, entry_id: str) -> str | 
         f"evon_websocket_{entry_id}",
     )
     if unique_id in special_prefixes or unique_id.startswith(special_prefixes):
+        return None
+
+    # Weather entities belong to a station on the shared controller (read through
+    # the Home Connect proxy), never to an instance of this controller, so they can
+    # not be judged stale here. Without this, a dotted station ID would reach the
+    # air-quality fallback below and the entity would be removed.
+    if unique_id.startswith("evon_weather_"):
         return None
 
     # Known type prefixes - order matters (longer prefixes first to avoid partial matches)
@@ -842,6 +1039,7 @@ async def _async_cleanup_stale_entities(
             hass,
             DOMAIN,
             f"{REPAIR_STALE_ENTITIES_CLEANED}_{entry.entry_id}",
+            config_entry_id=entry.entry_id,
             is_fixable=True,
             is_persistent=False,
             severity=ir.IssueSeverity.WARNING,
@@ -866,6 +1064,7 @@ async def _async_cleanup_stale_entities(
             hass,
             DOMAIN,
             f"{REPAIR_RELAY_MIGRATED}_{entry.entry_id}",
+            config_entry_id=entry.entry_id,
             is_fixable=True,
             is_persistent=False,
             severity=ir.IssueSeverity.WARNING,
@@ -907,7 +1106,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
             entry_data["last_options"] = dict(entry.options)
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Unload a config entry."""
     entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id)
 
@@ -917,16 +1116,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry_data is not None:
         entry_data["unloading"] = True
 
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-    if not unload_ok:
-        # Platform unload failed — the entry stays loaded. Do NOT tear down the
-        # WS/API or blank credentials; restore the unloading flag so services
-        # keep working. Otherwise the entry becomes a permanent zombie (dead WS,
-        # wiped credentials, unloading stuck True) until an HA restart.
+    try:
+        await hass.config_entries.async_unload_platforms_or_raise(entry, PLATFORMS)
+    except Exception:
+        # Any unload failure (ConfigEntryError for a platform that did not unload,
+        # or an exception from a platform's own unload): HA logs the re-raised
+        # exception and marks the entry FAILED_UNLOAD — it cannot be reloaded until
+        # an HA restart, and platforms that did unload have lost their entities.
+        # Keep the WS/API and credentials and clear the unloading flag, so the
+        # entities that are still there keep getting updates and the services keep
+        # working until that restart instead of a dead WS with wiped credentials.
         if entry_data is not None:
             entry_data["unloading"] = False
-        return False
+        raise
 
     # Platform unload succeeded — now it's safe to tear down the connection.
     if entry_data is not None:
@@ -941,50 +1143,68 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         # Unregister services when the last config entry is unloaded
         if not hass.data[DOMAIN]:
-            for service_name in (
-                SERVICE_REFRESH,
-                SERVICE_RECONNECT_WEBSOCKET,
-                SERVICE_SET_HOME_STATE,
-                SERVICE_SET_SEASON_MODE,
-                SERVICE_ALL_LIGHTS_OFF,
-                SERVICE_ALL_BLINDS_CLOSE,
-                SERVICE_ALL_BLINDS_OPEN,
-                SERVICE_ALL_CLIMATE_COMFORT,
-                SERVICE_ALL_CLIMATE_ECO,
-                SERVICE_ALL_CLIMATE_AWAY,
-                SERVICE_START_RECORDING,
-                SERVICE_STOP_RECORDING,
-            ):
-                hass.services.async_remove(DOMAIN, service_name)
+            _async_remove_services(hass)
             _LOGGER.debug("Unregistered all Evon services (last entry removed)")
 
-    return unload_ok
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a device from the UI only when Evon no longer provides it (SETUP-10).
+
+    Stale cleanup removes entities but leaves their device behind. A device may be
+    deleted when the entry is loaded (so the controller's current data is known),
+    it is not the hub, none of its identifiers is an instance the coordinator
+    reports, and none of its entities is currently provided (live state).
+    """
+    entry_data = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    coordinator: EvonDataUpdateCoordinator | None = (
+        entry_data.get("coordinator") if isinstance(entry_data, dict) else None
+    )
+    if coordinator is None or not coordinator.data:
+        return False
+
+    identifiers = {value for domain, value in device_entry.identifiers if domain == DOMAIN}
+    if entry.entry_id in identifiers:
+        return False
+
+    current_ids: set[str] = set()
+    for value in coordinator.data.values():
+        if isinstance(value, list):
+            current_ids.update(item["id"] for item in value if isinstance(item, dict) and item.get("id"))
+    if identifiers & current_ids:
+        return False
+
+    entity_registry = er.async_get(hass)
+    for entity_entry in er.async_entries_for_device(entity_registry, device_entry.id, include_disabled_entities=True):
+        state = hass.states.get(entity_entry.entity_id)
+        if state is not None and not state.attributes.get("restored"):
+            return False
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Handle removal of a config entry.
 
-    This is called when the user removes the integration completely.
-    Clean up any remaining devices and entities.
+    This is called when the user removes the integration completely. Home
+    Assistant itself clears the entry's devices and entities.
     """
-    # Clean up devices associated with this config entry
-    device_registry = dr.async_get(hass)
-    devices_to_remove = [device.id for device in dr.async_entries_for_config_entry(device_registry, entry.entry_id)]
-    for device_id in devices_to_remove:
-        device_registry.async_remove_device(device_id)
-        _LOGGER.debug("Removed device %s for config entry %s", device_id, entry.entry_id)
-
-    # Clean up any repair issues for this entry
+    # Clean up any repair issues for this entry. Issues created since 1.25.0 carry
+    # config_entry_id and HA deletes them itself; this also covers issues an older
+    # version created without it.
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_STALE_ENTITIES_CLEANED}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_RELAY_MIGRATED}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_CONNECTION_FAILED}_{entry.entry_id}")
     ir.async_delete_issue(hass, DOMAIN, f"{REPAIR_WEBSOCKET_DISCONNECTED}_{entry.entry_id}")
 
-    _LOGGER.info("Cleaned up %d devices for removed config entry", len(devices_to_remove))
 
+async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Migrate old config entry to new version.
 
-async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
-    """Migrate old config entry to new version."""
+    Home Assistant itself refuses an entry whose version is newer than
+    `EvonConfigFlow.VERSION` (MIGRATION_ERROR) before calling this, so only
+    older versions arrive here.
+    """
     _LOGGER.debug("Migrating Evon config entry from version %s", config_entry.version)
 
     while config_entry.version < 3:
@@ -1004,26 +1224,3 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
             _LOGGER.info("Migration to version 3 successful")
         else:
             break
-
-    if config_entry.version > 3:
-        # Future version - can't migrate forward
-        _LOGGER.error(
-            "Cannot migrate Evon config entry from version %s (current integration supports up to version 3)",
-            config_entry.version,
-        )
-        ir.async_create_issue(
-            hass,
-            DOMAIN,
-            REPAIR_CONFIG_MIGRATION,
-            is_fixable=False,
-            is_persistent=True,
-            severity=ir.IssueSeverity.ERROR,
-            translation_key=REPAIR_CONFIG_MIGRATION,
-            translation_placeholders={
-                "current_version": str(config_entry.version),
-                "supported_version": "3",
-            },
-        )
-        return False
-
-    return True

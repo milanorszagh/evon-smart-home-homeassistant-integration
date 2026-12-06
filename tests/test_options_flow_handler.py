@@ -339,6 +339,49 @@ class TestOptionsFlowHiddenSections:
         assert result2["data"][CONF_WEATHER_STATION_ID] == "WeatherStation1525"
 
     @pytest.mark.asyncio
+    async def test_hidden_device_sections_keep_their_stored_options(
+        self, hass, mock_config_entry_v2, mock_evon_api_class
+    ):
+        """Buttons, doors and recording sections hidden because this poll reported no such
+        devices (controller hiccup) must keep their stored settings on save."""
+        from custom_components.evon.const import (
+            CONF_DOOR_OPEN_SECONDS,
+            ENTITY_TYPE_BUTTON_EVENTS,
+            ENTITY_TYPE_CAMERAS,
+            ENTITY_TYPE_INTERCOMS,
+        )
+
+        stored = {
+            CONF_BUTTON_DOUBLE_CLICK_DELAY: 1.2,
+            CONF_DOOR_OPEN_SECONDS: 7,
+            CONF_MAX_RECORDING_DURATION: 900,
+            CONF_RECORDING_OUTPUT_FORMAT: "mp4_and_frames",
+        }
+        mock_config_entry_v2.add_to_hass(hass)
+        hass.config_entries.async_update_entry(mock_config_entry_v2, options={**mock_config_entry_v2.options, **stored})
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        result = await hass.config_entries.options.async_init(mock_config_entry_v2.entry_id)
+        shown = {str(k) for k in result["data_schema"].schema}
+        assert {"buttons", "doors", "recording"} <= shown  # the mock controller has all three
+
+        coordinator = hass.data["evon"][mock_config_entry_v2.entry_id]["coordinator"]
+        for entity_type in (ENTITY_TYPE_BUTTON_EVENTS, ENTITY_TYPE_INTERCOMS, ENTITY_TYPE_CAMERAS):
+            coordinator.data[entity_type] = []
+
+        result = await hass.config_entries.options.async_init(mock_config_entry_v2.entry_id)
+        schema_keys = [str(k) for k in result["data_schema"].schema]
+        assert not {"buttons", "doors", "recording"} & set(schema_keys)
+        result2 = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input=_minimal_options_input(schema_keys)
+        )
+
+        assert result2["type"] == "create_entry"
+        for key, value in stored.items():
+            assert result2["data"][key] == value, key
+
+    @pytest.mark.asyncio
     async def test_weather_overrides_can_be_cleared(self, hass, mock_config_entry_v2, mock_evon_api_class):
         from unittest.mock import AsyncMock
 
@@ -374,3 +417,76 @@ class TestOptionsFlowHiddenSections:
 
         assert not result2["data"].get(CONF_WEATHER_HOME_CONNECT_ID)
         assert not result2["data"].get(CONF_WEATHER_STATION_ID)
+
+
+def _non_dimmable_selector(result):
+    from custom_components.evon.const import CONF_NON_DIMMABLE_LIGHTS
+
+    for key, value in result["data_schema"].schema.items():
+        if str(key) == CONF_NON_DIMMABLE_LIGHTS:
+            return key, value
+    raise AssertionError("non-dimmable selector not rendered")
+
+
+@requires_ha_test_framework
+class TestOptionsFlowNonDimmableLights:
+    """The non-dimmable override list (SETUP-4, gap 6e7d0db)."""
+
+    @pytest.mark.asyncio
+    async def test_dropdown_offers_only_dimmable_lights(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        """Relay outputs are on/off by hardware, so the override dropdown must not offer them."""
+        mock_config_entry_v2.add_to_hass(hass)
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        result = await hass.config_entries.options.async_init(mock_config_entry_v2.entry_id)
+        _key, selector = _non_dimmable_selector(result)
+        offered = {opt["value"] for opt in selector.config["options"]}
+
+        assert "light_1" in offered  # SmartCOM.Light.LightDim
+        assert "light_2" not in offered  # SmartCOM.Light.Light (relay)
+
+    @pytest.mark.asyncio
+    async def test_stale_stored_id_does_not_block_saving(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        """A stored ID that is no longer offered (light removed, or now reported as a relay)
+        must neither make the form unsavable nor be dropped silently."""
+        from custom_components.evon.const import CONF_NON_DIMMABLE_LIGHTS
+
+        mock_config_entry_v2.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry_v2,
+            options={**mock_config_entry_v2.options, CONF_NON_DIMMABLE_LIGHTS: ["light_1", "Gone.Light", "light_2"]},
+        )
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        result = await hass.config_entries.options.async_init(mock_config_entry_v2.entry_id)
+        schema_keys = [str(k) for k in result["data_schema"].schema]
+        # Submit the form as shown (the frontend sends the default chips back unchanged).
+        result2 = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input=_minimal_options_input(schema_keys)
+        )
+
+        assert result2["type"] == "create_entry"
+        assert sorted(result2["data"][CONF_NON_DIMMABLE_LIGHTS]) == ["Gone.Light", "light_1", "light_2"]
+
+    @pytest.mark.asyncio
+    async def test_offered_light_can_be_deselected(self, hass, mock_config_entry_v2, mock_evon_api_class):
+        from custom_components.evon.const import CONF_NON_DIMMABLE_LIGHTS
+
+        mock_config_entry_v2.add_to_hass(hass)
+        hass.config_entries.async_update_entry(
+            mock_config_entry_v2,
+            options={**mock_config_entry_v2.options, CONF_NON_DIMMABLE_LIGHTS: ["light_1", "Gone.Light"]},
+        )
+        await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
+        await hass.async_block_till_done()
+
+        result = await hass.config_entries.options.async_init(mock_config_entry_v2.entry_id)
+        schema_keys = [str(k) for k in result["data_schema"].schema]
+        user_input = _minimal_options_input(schema_keys)
+        user_input[CONF_NON_DIMMABLE_LIGHTS] = []
+        result2 = await hass.config_entries.options.async_configure(result["flow_id"], user_input=user_input)
+
+        assert result2["type"] == "create_entry"
+        assert result2["data"][CONF_NON_DIMMABLE_LIGHTS] == ["Gone.Light"]

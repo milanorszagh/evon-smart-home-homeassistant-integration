@@ -4,9 +4,9 @@
 
 [![GitHub Release](https://img.shields.io/github/release/milanorszagh/evon-smart-home-homeassistant-integration.svg)](https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/releases)
 [![CI](https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/actions/workflows/ci.yml/badge.svg)](https://github.com/milanorszagh/evon-smart-home-homeassistant-integration/actions/workflows/ci.yml)
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+[![Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=milanorszagh&repository=evon-smart-home-homeassistant-integration&category=integration)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![HA Version](https://img.shields.io/badge/Home_Assistant-2026.8+-blue.svg)](https://www.home-assistant.io/)
+[![HA Version](https://img.shields.io/badge/Home_Assistant-2026.11+-blue.svg)](https://www.home-assistant.io/)
 
 Home Assistant custom integration for [evon Smart Home](https://building.schrack.at/evon-smarthome-partner/) systems.
 
@@ -25,7 +25,7 @@ Home Assistant custom integration for [evon Smart Home](https://building.schrack
 | **Home State** | Switch between home modes (At Home, Night, Work, Holiday) |
 | **Smart Meter** | Power consumption, energy usage, voltage per phase |
 | **Air Quality** | CO2 levels, humidity (if available) |
-| **Weather Station** | Temperature, wind, brightness, sun intensity, rain and wind alarms (read via the Home Connect proxy) |
+| **Weather Station** | Temperature, wind, brightness, sun intensity, rain and wind alarms (local station, or via the Home Connect proxy on a shared controller) |
 | **Valves** | Climate valve open/closed state |
 | **Temperature Sensors** | Room temperature readings |
 | **Relay Outputs** | On/off light entities for relay modules (L1144, L1244) |
@@ -43,26 +43,27 @@ Home Assistant custom integration for [evon Smart Home](https://building.schrack
 
 ### Requirements
 
-- Home Assistant 2026.8.0 or newer
+- Home Assistant 2026.11.0 or newer (older Home Assistant versions are offered the last release that supports them)
 - The **Energy Today** / **Energy This Month** sensors and the energy statistics import need the `recorder` integration; the media browser for camera recordings needs the `media_source` integration. Both are part of `default_config`.
 
-### Via HACS (Recommended)
+### Via the Marketplace (Recommended)
 
-1. Make sure [HACS](https://hacs.xyz/) is installed
-2. Add this repository to HACS by clicking the button below:
+Since Home Assistant 2026.11, HACS is built into Home Assistant as the **Marketplace** (**Settings** → **Marketplace**). If you installed this integration through HACS before, nothing to do: Home Assistant moved it to the Marketplace during the upgrade and it keeps receiving updates.
 
-   [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=milanorszagh&repository=evon-smart-home-homeassistant-integration&category=integration)
+1. Open this repository in the Marketplace by clicking the button below:
 
-   Or manually: open **HACS** → **⋮** (top right) → **Custom repositories**, paste `https://github.com/milanorszagh/evon-smart-home-homeassistant-integration`, choose the type **Integration** and click **Add**
+   [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=milanorszagh&repository=evon-smart-home-homeassistant-integration&category=integration)
 
-3. Search for **Evon Smart Home** in HACS, click **Download** and restart Home Assistant
-4. Add the integration:
+   Or manually: **Settings** → **Marketplace** → **Add from link**, paste `https://github.com/milanorszagh/evon-smart-home-homeassistant-integration` and choose the type **Integration**. Adding a repository by link asks you to connect GitHub once (device sign-in; it only reads public information).
+
+2. Accept the community-project notice and click **Install**. A first install needs no restart; updates do (the Marketplace offers a restart button)
+3. Add the integration (the Marketplace may open the setup directly):
 
    [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=evon)
 
    Or: **Settings** → **Devices & Services** → **Add Integration** → Search "Evon Smart Home"
 
-5. Choose your connection type and enter credentials (see [Connection Methods](#connection-methods) below)
+4. Choose your connection type and enter credentials (see [Connection Methods](#connection-methods) below)
 
 ### Manual Installation
 
@@ -156,7 +157,6 @@ The integration creates repair issues in **Settings** → **System** → **Repai
 | **WebSocket disconnected** | Warning when the real-time WebSocket connection is lost. Auto-clears on reconnect. |
 | **Stale entities cleaned** | Notice when orphaned entities are removed (dismissible). |
 | **Relay migrated to light** | Notice when relay switch entities are migrated to light entities (dismissible). |
-| **Config migration failed** | Error if configuration was created with a newer incompatible version. |
 
 If your credentials stop working, Home Assistant's own re-authentication prompt appears on the integration card (**Settings** → **Devices & Services**) and guides you through entering new credentials.
 
@@ -250,7 +250,7 @@ For local connections:
 ### Climate
 
 - Target temperature control with min/max limits
-- Activity display: Shows when system is actively Heating, Cooling, or Idle
+- Activity display: shows whether the room is currently Heating, Cooling or Off
 - Current humidity display (if sensor available in the room)
 - Presets:
   - **Comfort** - Normal comfortable temperature
@@ -280,7 +280,7 @@ These states trigger automations in the evon system and can be used in Home Assi
 
 The select entity's option values are `at_home`, `night`, `work` and `holiday` (the same names the `evon.set_home_state` action uses). The raw evon state ID is still available in the entity's `evon_id` attribute.
 
-> **Upgrading from 1.22 or earlier:** the options used to be the raw evon IDs (`HomeStateAtHome`, `HomeStateNight`, ...). Those values are still accepted by the `select.select_option` action for now (with a warning in the log; planned removal in 1.25), but state conditions and dashboards that compare against the old values need to be updated.
+> **Upgrading from 1.22 or earlier:** the options used to be the raw evon IDs (`HomeStateAtHome`, `HomeStateNight`, ...). Since 1.25 those values are no longer accepted by the `select.select_option` action (1.23 and 1.24 still accepted them with a warning in the log), so update any automation, script or dashboard that still uses them — including state conditions that compare against the old values.
 
 ### Sensors
 
@@ -293,7 +293,7 @@ The select entity's option values are `at_home`, `night`, `work` and `holiday` (
   - Frequency (Hz)
   - Feed-in Energy Total (kWh) - for solar/grid export tracking
 - Air quality: CO2 (ppm), Humidity (%)
-- Weather station (read via the Home Connect proxy every 30 seconds): temperature (°C), wind speed (km/h), brightness (lx), sun intensity north/east/south/west (kLx), today's min/max temperature and max wind, all-time min/max temperature and max wind (diagnostic), last rain (timestamp) and days since rain. On some stations *Brightness* is a dusk sensor that only covers 0–999 lx and switches together with *Twilight*; daylight is then measured by the four sun-intensity sensors
+- Weather station (read every 30 seconds — a local `Apps.WeatherStation`, or a shared one via the Home Connect proxy): temperature (°C), wind speed (km/h), brightness (lx), sun intensity north/east/south/west (kLx), today's min/max temperature and max wind, all-time min/max temperature and max wind (diagnostic), last rain (timestamp) and days since rain. On some stations *Brightness* is a dusk sensor that only covers 0–999 lx and switches together with *Twilight*; daylight is then measured by the four sun-intensity sensors
 
 **Note:** For the Energy Dashboard, use `sensor.*_energy_total` (not the 24h rolling sensor). The "Energy (24h Rolling)" sensor from evon is a rolling 24-hour window that can decrease during the day, which is not suitable for HA's energy tracking.
 
@@ -330,7 +330,7 @@ For detailed documentation, see [Energy Statistics](docs/ENERGY_STATISTICS.md).
 ### Binary Sensors
 
 - Climate valve state (open/closed)
-- Weather station: rain, twilight, three wind alarms, plus diagnostic connected / temperature-valid / polling-active
+- Weather station: rain, twilight, three wind alarms, plus diagnostic temperature-valid (and connected / polling-active on a station read through the Home Connect proxy)
 - Security door state (open/closed)
 - Security door call in progress
 - Intercom door state (open/closed)
@@ -394,6 +394,7 @@ Since the cameras are snapshot-based (no video stream), the integration provides
 - **Timestamp overlay**: Each frame includes a burned-in timestamp
 - **Configurable output**: MP4 only, or MP4 + individual JPEG frames
 - **Auto-stop**: Configurable max duration (default: 5 minutes) prevents forgotten recordings. The `evon_recording_finished` event fires when a recording has been saved.
+- **Restart-safe**: A recording that is running when Home Assistant restarts or shuts down is stopped and saved (Home Assistant waits up to 20 seconds for it). No `evon_recording_finished` event is fired in that case.
 - **Free space check**: A recording does not start when less than 1 GB is free in the recordings folder. Old recordings are never deleted automatically.
 - **Storage location**: Recordings are saved in Home Assistant's local media folder — `/media/evon_recordings` on Home Assistant OS and Docker, `<config>/media/evon_recordings` on venv installs. Recordings made with versions before 1.23.0 are moved there automatically.
 - **Media browser**: Recordings appear in Home Assistant's media browser under **My media → evon_recordings** (requires the `media_source` integration, part of `default_config`)
@@ -408,6 +409,8 @@ The integration serves the card at `/evon/evon-camera-recording-card.js`, but yo
 1. Go to **Settings** → **Dashboards** → **⋮** (top right) → **Resources** → **Add resource** (the Resources entry is only visible with **Advanced mode** enabled in your user profile)
 2. Enter the URL `/evon/evon-camera-recording-card.js` and choose the type **JavaScript module**
 3. Reload the browser page
+
+After updating the integration, your browser may keep showing the old card. Edit the resource and append a version to the URL, for example `/evon/evon-camera-recording-card.js?v=1.25.0` (change it on every update), or hard-refresh the browser page.
 
 If you manage dashboards in YAML, add the resource to `configuration.yaml` instead:
 ```yaml
@@ -500,7 +503,9 @@ The integration provides the following actions that can be called from automatio
 | `evon.start_recording` | Start recording snapshots from a camera. Fields: `entity_id` (camera entity, required), `duration` (optional, 30–3600 seconds; uses the configured maximum if omitted) |
 | `evon.stop_recording` | Stop an active camera recording and save the video. Field: `entity_id` (camera entity, required) |
 
-For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`.
+`evon.refresh` and `evon.reconnect_websocket` can only be called by administrators (each call makes the evon system do a lot of work); automations and scripts can still use them.
+
+For the recording actions, `entity_id` is a data field (under `data:`), not a `target:`. An invalid value (for example an unknown home state or season mode, or an entity that is not an evon camera) makes the action fail with an error instead of being ignored. The bulk, home-state and season-mode actions also fail with an error when **none** of their commands reached the evon system (for example while it is unreachable); if only some devices fail, the action succeeds and the failures are logged as warnings. To let an automation carry on regardless, set `continue_on_error: true` on that step.
 
 ### Example Automations
 
@@ -678,6 +683,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for setup instructions and available tools.
 | **"Failed to connect"** during setup | Verify the evon system is powered on and reachable. Try pinging the IP address. |
 | **Devices show "Unavailable"** | Check that the evon system is reachable from Home Assistant, then reload the integration (see below). |
 | **Slow state updates** | Ensure WebSocket is enabled (uncheck "Use HTTP API only" in options). |
+| **"Too many login attempts"** during setup | The evon system (or the remote relay) is throttling logins. Wait a minute and try again — your credentials were not rejected. |
 | **Remote access not working** | Verify Engine ID is correct. Check that remote access is enabled in your evon system. |
 
 **Devices show "Unavailable":** this means the integration could not fetch device states from the evon system. Check that the system is reachable from Home Assistant (try pinging its IP address), then reload the integration via **Settings** → **Devices & Services** → **Evon** → **⋮** → **Reload**. A lost WebSocket connection alone does not make devices unavailable — the integration falls back to polling.
@@ -689,7 +695,8 @@ Check the WebSocket status in the Home Assistant logs (**Settings** → **System
 | Message | Meaning |
 |---------|---------|
 | `WebSocket connected to Evon Smart Home` | Working normally |
-| `WebSocket connection failed: ...` | Network / firewall issue — the error details follow the colon |
+| `WebSocket connection failed: ...` | Network / firewall issue — the error details follow the colon. Retried automatically with an increasing delay |
+| `WebSocket closed by the server after … s; reconnecting in … seconds` | The evon system or the remote relay ended the session. The integration waits before reconnecting, longer each time the connection drops again quickly |
 | `WebSocket login failed: Invalid credentials` | Check your username and password |
 
 If WebSocket keeps disconnecting:
@@ -703,6 +710,7 @@ If WebSocket keeps disconnecting:
 |---------|----------|
 | **Missing devices** | Go to Settings → Devices & Services → Evon → Reload |
 | **Stale entities** | The integration automatically cleans up removed devices on restart |
+| **Leftover devices** | A device that the evon system no longer reports can be deleted from its device page (**⋮** → **Delete**). Devices that still exist in evon cannot be deleted |
 | **Wrong room assignment** | Enable "Sync areas from Evon" in options, then reload |
 
 ### Debug Logging
@@ -734,6 +742,7 @@ Every version is described in detail in [CHANGELOG.md](CHANGELOG.md). Highlights
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **1.25.0** | 2026-12-06 | HA 2026.11 compatibility (no more climate deprecation warnings), Marketplace install, device triggers fixed, door opener never releases twice, energy statistics history kept, many reliability fixes from a full review, security hardening. **Breaking:** minimum HA 2026.11.0; Home State select no longer accepts the old Evon IDs (`HomeStateNight`, …); `evon.set_home_state` / `evon.set_season_mode` reject invalid values; MCP server: `call_method` only for lights/blinds/climate/radiators with a per-device method list (no `SetValue`), Node.js 24.22.1+ |
 | **1.24.0** | 2026-10-16 | Weather station via Home Connect (30-second updates), door opener buttons, live-feed age overlay, Talk button for SIP intercom audio, 2-minute safety-net poll (no more camera freezes), clean shutdown |
 | **1.23.0** | 2026-10-12 | HA 2026.10 compatibility, recordings in the media folder, hassfest in CI, MCP heartbeat, translated action dropdowns. **Breaking:** minimum HA 2026.8.0; Home State select options are now `at_home` / `night` / `work` / `holiday` |
 | **1.22.1** | 2026-08-24 | Quiet systems no longer disconnect every 3 minutes |

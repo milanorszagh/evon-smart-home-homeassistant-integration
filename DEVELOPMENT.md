@@ -18,6 +18,7 @@ custom_components/evon/
 ├── ws_control.py        # WebSocket control mappings (canonical WS-native names → WS calls, HTTP translation)
 ├── ws_mappings.py       # Property mappings for WebSocket data
 ├── base_entity.py       # Base entity class with common functionality
+├── brand/               # Local brand images (icon/logo, light + dark) shown by HA and the Marketplace
 ├── config_flow.py       # Configuration UI flows (setup, options, reconfigure, reauth)
 ├── repairs.py           # Repair fix flows (async_create_fix_flow) — HA discovers them only in this module
 ├── const.py             # Constants, device classes, repair identifiers
@@ -63,9 +64,11 @@ custom_components/evon/
 ├── manifest.json        # Integration manifest (domain, version, dependencies)
 ├── services.yaml        # Service definitions (refresh, home/season state, bulk control, recording)
 ├── py.typed             # PEP 561 marker — the package ships type hints
-├── strings.json         # UI strings
+├── strings.json         # UI strings (entity/device names, exceptions, config/options flows, services)
 └── translations/        # Localization files (en, de, fr, it, sl, es, pt, pl, cs, sk)
 ```
+
+The repository root also has `brands/custom_integrations/evon/` (icon/logo in the layout of the `home-assistant/brands` repository, added in January 2026 for a brands PR). Home Assistant does not read it; the images it shows come from `custom_components/evon/brand/`.
 
 ### MCP Server
 
@@ -255,21 +258,23 @@ The server auto-detects plain text or encoded passwords: an 88-character Base64 
 | `list_instances` | List all instances (devices, sensors, logic blocks) with optional filter |
 | `get_instance` | Get detailed properties of a specific instance |
 | `get_property` | Get a specific property value of an instance |
-| `call_method` | Call an allowed method on a light, blind, climate or bathroom-radiator instance (other device classes are refused; use specific tools for common operations) |
+| `call_method` | Call an allowed method on a named light, blind, climate or bathroom-radiator instance (other device classes are refused; use specific tools for common operations). Allowed per kind (`ALLOWED_METHODS_BY_KIND` in `src/tools/generic.ts`): light `SwitchOn`, `SwitchOff`, `BrightnessSetScaled`; blind `Open`, `Close`, `Stop`, `SetPosition`, `SetAngle`; climate `WriteDayMode`, `WriteNightMode`, `WriteFreezeMode`, `WriteCurrentSetTemperature`; radiator `SwitchOneTime`, `Switch`. Never `SetValue`, `SwitchOnFor` (door opener), `MoveToPosition` (WebSocket only) or `Switch` on lights. `params`: at most 4 numbers/strings/booleans |
 | `list_lights` | List all lights with current state |
 | `light_control` | Control a single light (on/off/brightness) |
-| `light_control_all` | Control all lights at once |
+| `light_control_all` | Control all lights at once (one `Base.ehLight.SwitchAllOff`/`SwitchAllOn`; per-light fallback only after an HTTP error reply) |
 | `list_blinds` | List all blinds with current state |
 | `blind_control` | Control a single blind (position/angle/up/down/stop) |
 | `blind_control_all` | Control all blinds at once |
-| `list_climate` | List all climate controls with current state |
+| `list_climate` | List all climate controls with current state (`actualTemperature` is `null` when unknown) |
 | `climate_control` | Control a single climate zone (comfort/eco/away/set_temperature) |
 | `climate_control_all` | Control all climate zones at once |
 | `list_home_states` | List all home states with active status |
 | `set_home_state` | Set the active home state |
 | `list_sensors` | List temperature and other sensors |
 | `list_bathroom_radiators` | List all bathroom radiators |
-| `bathroom_radiator_control` | Control a bathroom radiator (on/off/toggle) |
+| `bathroom_radiator_control` | Control a bathroom radiator (on/off/toggle): on = `SwitchOneTime`, off = `Switch` only while `Output` is true, toggle = `Switch` |
+
+Input and transport rules: brightness, position and angle must be integers (0–100); `EVON_HOST` must start with `http://` or `https://` (trailing slashes are stripped) and a missing `EVON_USERNAME` / `EVON_PASSWORD` is reported at startup; bulk tools keep at most `BULK_CONTROL_MAX_IN_FLIGHT` (2) requests in flight; API requests use `redirect: "manual"` and log in again once after a 401 or a redirect (an expired token is answered with `302 → /login`), and a non-JSON reply drops the cached token.
 
 ### Available Resources
 
@@ -396,7 +401,7 @@ coordinator/       # Integrates WebSocket with data updates
 1. **Connection**: HTTP login → get token → WebSocket connect with token in Cookie
 2. **Subscription**: `RegisterValuesChanged` for all tracked devices
 3. **Events**: `ValuesChanged` events trigger coordinator data updates
-4. **Reconnection**: Exponential backoff (5s → 300s max) on disconnect
+4. **Reconnection**: Exponential backoff with jitter (5s → 300s max) on disconnect — also after the server closes a session that had completed the handshake. A connection that lasted `WS_STABLE_CONNECTION_SECONDS` (60 s) resets the backoff; a quicker drop continues it. `ws_connect` is bounded by `WS_CONNECT_TIMEOUT` (15 s), closing by `WS_CLOSE_TIMEOUT` (10 s); a failed reconnect logs one WARNING line without traceback. `evon.reconnect_websocket` keeps the coordinator's instance cache, so the new client is resubscribed at once
 5. **Fallback**: HTTP polling resumes at normal rate when WS disconnects
 6. **Shutdown**: `async_setup_entry` listens once for `EVENT_HOMEASSISTANT_STOP` and calls `coordinator.async_shutdown()` + `async_shutdown_websocket()` — Home Assistant does not unload config entries at shutdown, so this is what closes the WebSocket cleanly before HA detaches its shared aiohttp session at `EVENT_HOMEASSISTANT_CLOSE`
 
@@ -418,6 +423,11 @@ coordinator/       # Integrates WebSocket with data updates
 | cameras | `Image`, `ImageRequest`, `Error` | `image_path` |
 | button_events | `IsOn` | `is_on` |
 
+A property missing from a poll's detail payload is stored as `None` (unknown) for measured
+values — climate `current_temperature` / `target_temperature`, blind `position`, meter
+`energy` / `feed_in_energy` — never as `0`. A missing `ModeSaved`/`MainState` defaults to the
+season's comfort value (`4` heating, `7` cooling).
+
 ### Constants
 
 ```python
@@ -432,6 +442,7 @@ WS_POLL_INTERVAL = 120                 # Safety net poll interval when WS connec
 POLL_DETAIL_MAX_IN_FLIGHT = 8          # Concurrent per-instance detail GETs during a poll
 WEATHER_POLL_INTERVAL = 30             # Weather-station read interval (own timer, independent of the device poll)
 WEATHER_REDISCOVERY_INTERVAL = 300     # Back-off before an empty weather discovery is retried
+STALE_DATA_UNAVAILABLE_AFTER = 600     # No fresh data (poll or connected WS) this long → entities unavailable
 WS_HEARTBEAT_INTERVAL = 30             # WebSocket heartbeat/ping interval (seconds)
 WS_DEFAULT_REQUEST_TIMEOUT = 10.0      # Default timeout for WS RPC requests (seconds)
 WS_SUBSCRIBE_REQUEST_TIMEOUT = 30.0    # Timeout for subscription requests (many devices)
@@ -485,9 +496,11 @@ async def _wait_for_connected(self):
     await self._resubscribe()  # Will timeout! No message loop running yet
 ```
 
-**Stale Request Cleanup:** A periodic cleanup task runs every 15 seconds to cancel stale pending requests, independent of the message loop. This prevents request accumulation if the server goes silent. There is deliberately no timeout around `receive()` — pong frames never surface through it, so a healthy-but-quiet system legitimately stays silent indefinitely; dead connections are detected by the aiohttp heartbeat (`WS_HEARTBEAT_INTERVAL`) instead.
+**Stale Request Cleanup:** A periodic cleanup task runs every 15 seconds and fails pending requests older than **2× their own timeout** (stored per request, so a 30 s subscribe is not failed after 20 s) with `EvonWsTimeoutError`, independent of the message loop. It never cancels the future — a cancel reaches the awaiting task as `CancelledError`, which its `except Exception` handlers do not catch. This prevents request accumulation if the server goes silent. There is deliberately no timeout around `receive()` — pong frames never surface through it, so a healthy-but-quiet system legitimately stays silent indefinitely; dead connections are detected by the aiohttp heartbeat (`WS_HEARTBEAT_INTERVAL`) instead.
 
-**Fire-and-Forget Error Handling:** The `_send_fire_and_forget()` method wraps `send_str()` in try/except and raises `EvonWsNotConnectedError` on failure, preventing unhandled exceptions from propagating to entity state update methods.
+**Fire-and-Forget Error Handling:** The `_send_fire_and_forget()` method wraps `send_str()` in try/except and raises `EvonWsNotConnectedError` on failure, preventing unhandled exceptions from propagating to entity state update methods. `_send_request()` does the same for a failed `send_str()` (the frame never left).
+
+**Sent vs. not sent:** `EvonWsNotConnectedError` (and the too-many-pending `EvonWsError`) mean the frame never left, so an HTTP fallback is safe. `EvonWsTimeoutError` and `EvonWsConnectionLostError` (pending requests rejected on disconnect) mean it was sent and may still execute. Non-idempotent commands — `WsControlMapping(..., idempotent=False)`: radiator `Switch`, scene `Execute`, intercom `SwitchOnFor` — are sent by `EvonApi._send_once_over_ws()` (from `call_method()` and `open_intercom_door()`): at most once, HTTP only when the frame provably never left, otherwise `EvonApiError`.
 
 **Subscription Timeout:** For systems with many devices (50+), the `RegisterValuesChanged` request can take longer to process. Use a 30-second timeout instead of the default 10 seconds.
 
@@ -599,6 +612,8 @@ apartment's Home Connect proxy (`Rest.evonHomeConnect.evonHomeConnect`) by POSTi
 is `/instances` (to list the shared controller) or `/instances/{id}` (one instance). The
 remote payload is nested at `response.data.Data.data`. `EvonApi.get_via_home_connect()`
 wraps this. See AGENTS.md → "Weather Station (proxy)" for the full field list.
+A station whose reads fail keeps its last values for up to `STALE_DATA_UNAVAILABLE_AFTER`
+(600 s); after that its entities are unavailable until the next successful read.
 
 ### Device Classes
 
@@ -619,6 +634,7 @@ wraps this. See AGENTS.md → "Weather Station (proxy)" for the full field list.
 | `Energy.SmartMeter*` | Smart meter | No (sensor) |
 | `System.Location.AirQuality` | Air quality | No (sensor) |
 | `SmartCOM.Clima.Valve` | Climate valve | No (sensor) |
+| `Apps.WeatherStation` | Weather station wired to this controller | No (sensor, poll-only via a plain instance GET) |
 | `Weather.ProxyStation` | Weather station on a shared controller | No (sensor, poll-only via the Home Connect proxy) |
 | `Rest.evonHomeConnect.evonHomeConnect` | Home Connect proxy to a shared controller | No (gateway; read via its `Get` method) |
 | `Security.Door` | Security Door | Yes (open-door button via the linked intercom's `SwitchOnFor`) |
@@ -648,7 +664,7 @@ The integration supports WebSocket-based control for faster response times. WS-n
 | `SwitchOn` | `[]` | `AmznTurnOn` | Explicit on - PREFERRED |
 | `SwitchOff` | `[]` | `AmznTurnOff` | Explicit off - PREFERRED |
 | `BrightnessSetScaled` | `[brightness, transition_ms]` | `AmznSetBrightness` | transition=0 for instant |
-| `SetValue ColorTemp` | `value` (Kelvin) | - | Color temperature for RGBW lights |
+| `SetColorTemp` (→ `SetValue ColorTemp`) | `[kelvin]` | `SetColorTemp` (HTTP fallback is attempted; not verified on hardware) | Color temperature for RGBW lights |
 
 **RGBW Color Temperature:** DynamicRGBWLight devices support color temperature via the `ColorTemp` property (in Kelvin). The `MinColorTemperature` and `MaxColorTemperature` properties define the supported range. Home Assistant converts between Kelvin and mireds internally.
 
@@ -790,7 +806,7 @@ Body: {"value": true}   // COOLING
 
 **Image Fetch:** After requesting an image via WebSocket (`ImageRequest=True`), the camera waits for the `Image` property to update via a `ValuesChanged` event (up to `CAMERA_IMAGE_UPDATE_TIMEOUT` seconds), then fetches the JPEG via HTTP with token authentication. This event-driven approach replaces the previous blind sleep and ensures the image is ready before fetching.
 
-**Recordings:** `camera_recorder.py` writes MP4s to `hass.config.media_dirs["local"]/evon_recordings` (`/media/evon_recordings` on HAOS/Docker, `<config>/media/evon_recordings` on venv installs), resolved by `recordings.py` — `recordings_dir()`, `legacy_recordings_dir()` and `prepare_recordings_dir()`, which creates the folder and moves files once from the pre-1.23.0 `<config>/media/evon_recordings` location (blocking; run in an executor at setup). Files are served by the authenticated `EvonRecordingsView` (`recordings_view.py`, `/evon/recordings/{filename}`) and browsable via `media_source`. The Lovelace card is served at `/evon/evon-camera-recording-card.js` and must be added as a dashboard resource manually (only the static path is registered).
+**Recordings:** `camera_recorder.py` writes MP4s to `hass.config.media_dirs["local"]/evon_recordings` (`/media/evon_recordings` on HAOS/Docker, `<config>/media/evon_recordings` on venv installs), resolved by `recordings.py` — `recordings_dir()`, `legacy_recordings_dir()` and `prepare_recordings_dir()`, which creates the folder and moves files once from the pre-1.23.0 `<config>/media/evon_recordings` location (blocking; run in an executor at setup). Files are served by the authenticated `EvonRecordingsView` (`recordings_view.py`, `/evon/recordings/{filename}`) — only recorder-named files (`[\w-]+_YYYYMMDD_HHMMSS.mp4`), as `video/mp4` with `X-Content-Type-Options: nosniff`, path checks in the executor — and browsable via `media_source`. A recording refuses to start without PyAV/Pillow or with less than 1 GiB free; the recorder claims `RecordingState.STARTING` before its first await, so overlapping starts produce one recording and a stop during the start cancels it. The capture loop and the encode are `hass.async_create_background_task`s; the encode runs in a task of its own (`_finalize_task`, awaited through `asyncio.shield`), so cancelling the capture loop during an auto-stop cannot abort it half-way. On `EVENT_HOMEASSISTANT_STOP` (HA cancels background tasks just before firing it, and never unloads entries at shutdown) `_async_register_hass_stop()` first calls `_async_save_active_recordings()`, which runs `EvonCameraRecorder.async_shutdown()` for every non-idle recorder (STARTING → the start gives up; RECORDING → stop and encode the buffered frames; PROCESSING → wait for the running encode) under `RECORDING_SHUTDOWN_TIMEOUT` (20 s, then a warning and shutdown continues), then stops the coordinator and the WebSocket. The camera does not offer `CameraEntityFeature.ON_OFF` (a snapshot camera has nothing to switch). The Lovelace card is served at `/evon/evon-camera-recording-card.js` and must be added as a dashboard resource manually (only the static path is registered).
 
 ### Smart Meter Properties
 
@@ -798,7 +814,7 @@ Body: {"value": true}   // COOLING
 |----------|------|-------------|
 | `PowerActual` | W | Current power consumption (HTTP API); via WebSocket, computed from `P1 + P2 + P3` |
 | `P1`, `P2`, `P3` | W | Active power per phase (WebSocket only, summed for total power) |
-| `Energy` | kWh | Total energy consumption |
+| `Energy` | kWh | Total energy consumption (missing → `None`/unknown, never 0) |
 | `Energy24h` | kWh | Rolling 24-hour energy (can decrease) |
 | `EnergyDataDay` | kWh | Today's consumption data |
 | `EnergyDataMonth` | kWh[] | Array of daily values (rolling 31-day window, last = yesterday) |
@@ -811,7 +827,7 @@ Body: {"value": true}   // COOLING
 | `IL3` | A | Current phase L3 |
 | `Frequency` | Hz | Grid frequency |
 | `FeedIn` | W | Power fed to grid (HTTP API only; no WS subscription or sensor entity) |
-| `FeedInEnergy` | kWh | Total energy fed to grid |
+| `FeedInEnergy` | kWh | Total energy fed to grid (missing → `None`/unknown, never 0) |
 
 **Note**: For HA Energy Dashboard, use `Energy` (total_increasing), not `Energy24h` which is a rolling window.
 
@@ -842,7 +858,7 @@ Physical wall buttons (Taster) are exposed as **event entities** via WebSocket. 
 **Press type detection** is implemented in the standalone `ButtonPressDetector` class (`coordinator/button_press.py`):
 - **Single press**: quick press/release, no second press within the configurable double-click delay (default 0.8s)
 - **Double press**: two presses within the double-click delay window
-- **Long press**: hold >1.5s (fires immediately on release)
+- **Long press**: hold ≥1.5s (fires immediately on release; a hold of exactly the threshold counts as long)
 
 The double-click delay is user-configurable via integration options (0.2–1.4s). Lower values make single-press detection faster but increase the risk of missing double-presses.
 
@@ -857,6 +873,7 @@ The double-click delay is user-configurable via integration options (0.2–1.4s)
   - `True, False, False` — second False without intervening True (coalesced press)
   - `True, False, True, False` — standard 4-event pattern (rare)
   - `False, True, False` — controller swallows first True, delivers only first release + second press-release
+- Every press-down cancels the pending single/double timer (it is re-armed on the release), so a second click held past the window is still one double press; a repeated release within the window after a long press is ignored (no phantom single press); a click before a long hold is reported before the long press; a lost release is recovered by a 10 s fallback (`STALE_PRESS_TIMEOUT`)
 - Button press handler processes **every** WS event (not just state changes) to catch coalesced patterns
 
 See `docs/WEBSOCKET_API.md` for detailed WebSocket subscription data and timing measurements.
@@ -940,7 +957,7 @@ ruff check custom_components/evon/ tests/ && ruff format --check custom_componen
 - Use `EntityData` descriptors for simple read-only properties (see below)
 - Use `EntityDescription` for configuration
 - Set appropriate `entity_category`
-- Implement `available` property
+- Rely on `EvonEntity.available`: it is False while the coordinator failed **or** (for an entity with `_entity_type`) the coordinator reports no data for this instance; override it only for entities with their own availability rule (e.g. the image snapshots)
 - Use `HomeAssistantError` for service call errors
 - Include `evon_id` in extra state attributes
 - Implement optimistic updates for responsive UI
@@ -963,7 +980,7 @@ class EvonValveSensor(EvonEntity, BinarySensorEntity):
     current_humidity = EntityData("humidity", transform=lambda v: int(v))
 ```
 
-When `_get_data()` returns `None` (entity not found), the descriptor returns `None`. When data exists but the key is missing, it returns `default`. For properties with complex logic (optimistic state, computed values), use regular `@property` methods with `self._get_data()`.
+When `_get_data()` returns `None` (entity not found), the descriptor returns `None` (unknown) — and the entity is unavailable anyway, so HA does not read the state. When data exists but the key is missing, it returns `default`. For properties with complex logic (optimistic state, computed values), use regular `@property` methods with `self._get_data()`.
 
 ### Optimistic Updates Pattern
 
@@ -990,9 +1007,9 @@ async def async_turn_on(self, **kwargs):
     try:
         await self._api.turn_on_switch(self._instance_id)
     except EvonApiError:
-        self._optimistic_is_on = None
-        self._optimistic_state_set_at = None
-        self.async_write_ha_state()
+        # Drops ALL optimistic fields + the timestamp and writes the device state
+        # (clearing only this field would orphan an earlier unconfirmed one).
+        self._rollback_optimistic_state()
         raise
     # v1.22+: arm a 5s fallback HTTP recheck; any WS event for this entity cancels it.
     self._schedule_post_command_recheck()
@@ -1073,6 +1090,18 @@ def _handle_coordinator_update(self) -> None:
 - `OPTIMISTIC_STATE_TIMEOUT` (30s): Final backstop — clears stale optimistic state if no event ever confirms or contradicts it (e.g., Evon went unreachable mid-fade).
 - **Scheduled HTTP recheck**: Each command also arms a 5s recheck timer (`_schedule_post_command_recheck`). Any WS event for the entity cancels it; if none arrives, the timer fires `async_request_refresh()` as a self-healing fallback. See `base_entity.py` for the helpers.
 
+### Config Entry Lifecycle
+
+- **Login errors** (`EvonApi.login()`): a 429/5xx reply and a login timeout raise `EvonConnectionError` (retry later, `ConfigEntryNotReady` / failed poll), never `EvonAuthError` (reauth). Of several requests rejected with the same token only the first logs in again. The config, reauth and reconfigure flows show `rate_limited` for an `EvonRateLimitError`, not `invalid_auth`.
+- **Late setup failure**: everything after the first refresh runs in `_async_finish_setup()`; on an exception `_async_rollback_setup()` unloads the platforms, stops the coordinator and WebSocket, closes the API, removes the `hass.data` entry and unregisters the services when no entry is left.
+- **Reconfigure / reauth** reload the entry exactly once (`entry.update_listeners` is read before `async_update_entry()`).
+- **Host normalisation** (`normalize_host()`): lower-case scheme and host, only `http`/`https`, no path, default port dropped. Duplicate detection also compares existing local entries' canonical host; stored `unique_id`s are never rewritten.
+- **Orphaned devices** can be deleted from the UI (`async_remove_config_entry_device`) while the entry is loaded, if none of the device's identifiers is reported by the coordinator, it is not the hub and none of its entities has a live state.
+- **Admin-only services**: `refresh` and `reconnect_websocket` are registered with `homeassistant.helpers.service.async_register_admin_service` (a non-admin user gets `Unauthorized`; calls without a user, i.e. automations and scripts, still run). Its default schema accepts no fields, matching `services.yaml`. Unregistering uses the same `hass.services.async_remove()` as every other service.
+- **Services** `set_home_state` / `set_season_mode` validate their input with `vol` schemas. The bulk services (`_bulk_api_call`, `_bulk_entity_call`), `set_home_state` and `set_season_mode` count their API calls in a `_ServiceOutcome`: each failure is logged as a warning, and when **every** attempted call failed (across all entries and devices) the service raises `HomeAssistantError` after the loop. Partial failure succeeds; a service that attempted nothing (no entries, no devices) succeeds. In `all_lights_off` a failed `SwitchAllOff` group command counts as a failed call, so it raises unless a per-light fallback call succeeds. `start_recording` / `stop_recording` raise `ServiceValidationError` for an entity that is not an Evon camera (`_get_camera_entity_or_raise()`). Service handlers skip the forced full poll while the WebSocket is connected (`_async_refresh_unless_ws()`), except `set_season_mode` (the season flag is not pushed).
+- **Device triggers** validate the event config with `event_trigger.TRIGGER_SCHEMA` before `async_attach_trigger` (unvalidated, they never fired).
+- **Recorder**: `EvonEntity._unrecorded_attributes` holds `websocket_connected`; subclasses extend it with `|` (HA does not merge it across subclasses).
+
 ---
 
 ## Repairs Integration
@@ -1084,7 +1113,13 @@ def _handle_coordinator_update(self) -> None:
 | Stale entities | Orphaned entities removed | Warning | Dismissible |
 | Relay migrated to light | Relay switch→light migration | Warning | Dismissible |
 | Re-authentication required | `ConfigEntryAuthFailed` raised | N/A | Yes (on successful reauth) |
-| Config migration | Incompatible version | Error | No |
+
+**Cached data while the controller is unreachable.** A failed poll returns the last
+successful data, so entities stay available through short outages. Once there has been no
+fresh data for `STALE_DATA_UNAVAILABLE_AFTER` (600 s) — fresh meaning a successful poll, or
+the WebSocket being connected, whose pushes keep the data current — the poll raises
+`UpdateFailed` and every entity turns unavailable until the next successful poll. The
+first poll without any cached data fails as before (`ConfigEntryNotReady` at setup).
 
 Key files: `const.py` (constants), `coordinator/__init__.py` (connection tracking, auth errors), `__init__.py` (entity/migration repairs, cleanup on removal), `repairs.py` (fix flows via `async_create_fix_flow` — HA discovers them only in this module), `config_flow.py` (reauth flow)
 
@@ -1124,20 +1159,34 @@ curl http://EVON_HOST/api/instances \
 ### WebSocket Testing
 
 ```bash
-# Test switch/button event detection (requires EVON_TOKEN in .env)
-node ws-switch-listener.mjs [mode]
-# Modes: lights, switches, all
-
-# Get token from browser: Developer Tools > Application > Cookies > token
+# Monitor a security door / 2N intercom / doorbell input in real time
+node ws-security-door.mjs [doorId] [intercomId]
 ```
+
+`ws-security-door.mjs` needs `EVON_HOST`, `EVON_USERNAME` and `EVON_PASSWORD` in `.env` (plain or pre-encoded like the MCP server; `EVON_PASSWORD_ENCODED=true|false` overrides the auto-detection) or `EVON_TOKEN`. Without arguments it watches the reference system's `Door7586`, `Intercom2N1000` and `Intercom2N1000.DoorSwitch`; pass your own instance IDs.
+
+`ws-switch-listener.mjs` is a **historical** experiment (pre-February 2026): it needs `EVON_TOKEN` (browser: Developer Tools → Application → Cookies → `token`) and its `switches` mode subscribes to `Base.bSwitchUniversal`, not to `SmartCOM.Switch` (the wall buttons the integration uses, which do fire `IsOn` events).
 
 ### Unit Tests
 
-**Python 3.14 is required.** `pytest-homeassistant-custom-component` pins the exact
-Home Assistant version it tests against, and the release matching HA 2026.x needs
-3.14. On an older interpreter the install fails outright with
-`No matching distribution found for pytest-homeassistant-custom-component>=0.13.372`
-— that is the version floor doing its job, not a broken requirements file.
+**Python 3.14 is required.** The tests run on `pytest-homeassistant`, Home Assistant
+core's own test package (it replaced `pytest-homeassistant-custom-component`, which
+stopped at HA 2026.10 and is officially broken since November 2026). Each release pins
+the exact Home Assistant version it matches (`pytest-homeassistant==2026.11.1` →
+`homeassistant==2026.11.1`) and needs Python >= 3.14.2; on an older interpreter the
+install fails with `No matching distribution found for pytest-homeassistant` — that is
+the version floor doing its job, not a broken requirements file.
+
+Test-setup rules that come from the package (all in `pytest.ini` / `tests/conftest.py`):
+- `addopts = -p no:respx` — HA >= 2026.11 aliases `httpx` to `httpx2` on import and fails
+  if `httpx` was imported first, which respx's pytest plugin does.
+- `hass` defaults to the shared, uncopied `tests/testing_config` and `media_dirs["local"]`
+  is hard-coded to `tests/testing_config/media`. `conftest.py` overrides
+  `hass_config_dir` with a fresh temp dir and points `media_dirs` into it, so the
+  recordings folder the integration creates at setup never lands in the repo.
+- Network sockets are blocked (`pytest-socket`): an entry set up in a test needs
+  `http_only: True` in its options (or a patched `EvonWsClient`), otherwise the WebSocket
+  client tries to connect and the run logs `A test tried to use socket.socket`.
 
 ```bash
 python3.14 -m venv .venv
@@ -1179,7 +1228,7 @@ Test files:
 - `test_button_events.py` - Physical button event entity and press detection tests
 - `test_camera.py`, `test_image.py` - Camera and image platform tests
 - `test_camera_recorder.py` - Camera recording tests (lifecycle, encoding, duration, PIL context manager)
-- `test_base_entity.py` - Base entity and optimistic state tests
+- `test_base_entity.py` - Base entity and optimistic state tests (`requires_ha_test_framework`)
 - `test_constants.py` - Constants validation tests
 - `test_device_trigger.py` - Device trigger tests (including safe dict access)
 - `test_processors.py` - Data processor tests (all processors, cooling mode temp ranges, edge cases)
@@ -1212,10 +1261,10 @@ Test files:
 - `test_ws_reconnect.py` - WebSocket reconnect tests
 - `test_weather.py` - Weather station (proxy read, discovery/back-off, processor, entities, stations added after setup)
 - `test_poll_prefetch.py` - Safety-net poll: detail prefetch selection, WS-mapped keys, poll-correction diagnostics
-- `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, no HA dependency)
-- `tests-mcp/` - MCP server tests (`api-client`, `helpers`, `index`, `registry`, `stdio`, `ws-client` `.test.js`; `helpers.test.js` covers instance-ID validation and the device-class check of the control tools); `stdio.test.js` pins the dotenv-quiet fix (no `injecting env` line on stdout). `card.test.js` tests the Lovelace card JS in a `node:vm` context with DOM stand-ins
+- `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, same `{placeholder}` names in every string; source checks that entity names use `translation_key` and every raised `translation_key` exists in `exceptions` with matching placeholders; no HA dependency)
+- `tests-mcp/` - MCP server tests (`api-client`, `api-relogin`, `helpers`, `index`, `registry`, `stdio`, `tools`, `ws-client` `.test.js`; `helpers.test.js` covers instance-ID validation and the device-class check of the control tools; `api-relogin.test.js` drives the re-login after `302 → /login` / 401 against a real loopback HTTP server; `tools.test.js` runs every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and the TS/Python method-map parity); `stdio.test.js` pins the dotenv-quiet fix (no `injecting env` line on stdout). `card.test.js` tests the Lovelace card JS in a `node:vm` context with DOM stand-ins
 
-Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1529 Python + 30 Node tests in November 2026); CI enforces `--cov-fail-under=76`.
+Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1967 Python + 92 Node tests at the 1.25.0 review, 2026-11-15); CI enforces `--cov-fail-under=76`.
 
 Coverage reports are uploaded to [Codecov](https://codecov.io/gh/milanorszagh/evon-smart-home-homeassistant-integration) on every CI run.
 
@@ -1241,14 +1290,18 @@ Coverage reports are uploaded to [Codecov](https://codecov.io/gh/milanorszagh/ev
 
 ## Version Compatibility
 
-- Home Assistant: 2026.8.0+ (pinned by `hacs.json`; hassfest does not allow the
-  key in `manifest.json`). 2026.8 is the first release whose `DeviceInfo`
-  accepts `via_device_id`, which replaced the deprecated `via_device` tuple.
-- Python: 3.14+ (HA 2026.x requires >=3.14.2). The `>=0.13.372` floor on
-  `pytest-homeassistant-custom-component` makes an older interpreter fail the
-  install outright rather than silently resolving to an ancient HA release —
-  which is what used to happen, leaving the suite testing HA 2025.1.4. Do not
-  lower that floor.
+- Home Assistant: 2026.11.0+ (pinned by `hacs.json`; hassfest does not allow the
+  key in `manifest.json`). 2026.11 is the first release with the climate
+  `native_*` temperature properties (`native_current_temperature`,
+  `native_target_temperature`, `_attr_native_temperature_unit`), repair issues
+  tied to a config entry (`config_entry_id=`) and
+  `async_unload_platforms_or_raise`.
+- Python: 3.14+ (HA 2026.x requires >=3.14.2). The floor on `pytest-homeassistant`
+  (`>=2026.11.0`, the integration's minimum HA from `hacs.json`) makes an older
+  interpreter fail the install outright rather than silently resolving to an ancient
+  HA release — which is what the old `pytest-homeassistant-custom-component` once did,
+  leaving the suite testing HA 2025.1.4. Do not lower that floor, and raise it together
+  with the minimum HA version.
 - Node.js (MCP): 24.22.1+ (`engines`, the October 2026 security release). CI runs the
   TypeScript job on Node.js 24 (the floor) and 26 (current LTS) with `check-latest: true`,
   so every run gets the newest patch rather than whatever the runner image cached.

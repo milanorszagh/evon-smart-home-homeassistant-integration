@@ -37,7 +37,7 @@
       }
     },
     "all_lights_off": {
-      "name": "Všetky svetlá zhasnúť",
+      "name": "Zhasnúť všetky svetlá",
       "description": "Vypnúť všetky Evon svetlá naraz."
     },
     "all_blinds_close": {
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entita kamery",
-          "description": "Entita kamery, u ktorej sa má zastaviť nahrávanie."
+          "description": "Entita kamery, ktorej nahrávanie sa má zastaviť."
         }
       }
     }
@@ -88,7 +88,7 @@
   "issues": {
     "connection_failed": {
       "title": "Pripojenie k Evon Smart Home zlyhalo",
-      "description": "Integrácia sa nepodarilo pripojiť k vášmu Evon Smart Home systému {failures} krát za sebou.\n\nPosledná chyba: {error}\n\nProsím skontrolujte:\n- Váš Evon systém je zapnutý a pripojený k sieti\n- URL hostiteľa v konfigurácii integrácie je správna\n- Vaša sieť umožňuje pripojenie k Evon systému\n\nIntegrácia sa automaticky obnoví, akonáhle bude pripojenie obnovené."
+      "description": "Integrácii sa nepodarilo pripojiť k vášmu Evon Smart Home systému {failures}-krát za sebou.\n\nPosledná chyba: {error}\n\nProsím skontrolujte:\n- Váš Evon systém je zapnutý a pripojený k sieti\n- URL hostiteľa v konfigurácii integrácie je správna\n- Vaša sieť umožňuje pripojenie k Evon systému\n\nIntegrácia sa automaticky obnoví, hneď ako bude pripojenie obnovené."
     },
     "stale_entities_cleaned": {
       "title": "Zastarané entity odstránené",
@@ -114,11 +114,7 @@
     },
     "websocket_disconnected": {
       "title": "Evon WebSocket odpojený",
-      "description": "Pripojenie WebSocket k vášmu systému Evon bolo stratené. Aktualizácie v reálnom čase sú dočasne nedostupné a integrácia používa HTTP polling ako záložné riešenie.\n\nPripojenie sa automaticky obnoví, keď bude dostupné. Ak problém pretrváva, skúste zavolať službu `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Migrácia konfigurácie Evon zlyhala",
-      "description": "Vaša konfigurácia Evon Smart Home bola vytvorená s novšou verziou integrácie (verzia {current_version}) a nemožno ju použiť s aktuálnou verziou (podporuje až verziu {supported_version}).\n\nProsím aktualizujte Evon Smart Home integráciu na najnovšiu verziu, alebo odstráňte a znovu pridajte integráciu."
+      "description": "Pripojenie WebSocket k vášmu systému Evon bolo stratené. Aktualizácie v reálnom čase sú dočasne nedostupné a integrácia používa HTTP dopytovanie ako záložné riešenie.\n\nPripojenie sa automaticky obnoví, keď bude dostupné. Ak problém pretrváva, skúste zavolať službu `evon.reconnect_websocket`."
     }
   },
   "entity": {
@@ -205,7 +201,7 @@
         "name": "Energia tento mesiac"
       },
       "websocket_status": {
-        "name": "WebSocket stav",
+        "name": "Stav WebSocketu",
         "state": {
           "connected": "Pripojené",
           "disconnected": "Odpojené",
@@ -213,7 +209,7 @@
         }
       },
       "websocket_latency": {
-        "name": "WebSocket latencia"
+        "name": "Latencia WebSocketu"
       },
       "weather_temperature": {
         "name": "Teplota"
@@ -259,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dni od dažďa"
+      },
+      "power": {
+        "name": "Výkon"
+      },
+      "energy": {
+        "name": "Energia celkom"
+      },
+      "energy_24h": {
+        "name": "Energia (kĺzavých 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napätie L1"
+      },
+      "voltage_l2": {
+        "name": "Napätie L2"
+      },
+      "voltage_l3": {
+        "name": "Napätie L3"
+      },
+      "current_l1": {
+        "name": "Prúd L1"
+      },
+      "current_l2": {
+        "name": "Prúd L2"
+      },
+      "current_l3": {
+        "name": "Prúd L3"
+      },
+      "frequency": {
+        "name": "Frekvencia"
+      },
+      "feed_in_energy": {
+        "name": "Energia dodaná do siete celkom"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Vlhkosť"
       }
     },
     "select": {
@@ -278,6 +313,16 @@
           "work": "Práca"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Snímka {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – snímky"
     }
   },
   "selector": {
@@ -317,7 +362,7 @@
           "connection_type": "Typ pripojenia"
         },
         "data_description": {
-          "connection_type": "**Lokálna síť** je odporúčaná pre rýchlejšiu odozvu a lepšiu spoľahlivosť. Použite **Vzdialený prístup** len pri pripájaní z vonkajšej domácej siete."
+          "connection_type": "**Lokálna síť** je odporúčaná pre rýchlejšiu odozvu a lepšiu spoľahlivosť. Použite **Vzdialený prístup** len pri pripájaní mimo domácej siete."
         }
       },
       "local": {
@@ -356,7 +401,7 @@
           "connection_type": "Typ pripojenia"
         },
         "data_description": {
-          "connection_type": "**Lokálna síť** je odporúčaná pre rýchlejšiu odozvu. Použite **Vzdialený prístup** pri pripájaní z vonkajšej domácej siete."
+          "connection_type": "**Lokálna síť** je odporúčaná pre rýchlejšiu odozvu. Použite **Vzdialený prístup** pri pripájaní mimo domácej siete."
         }
       },
       "reconfigure_local": {
@@ -381,7 +426,8 @@
     "error": {
       "cannot_connect": "Nepodarilo sa pripojiť k Evon Smart Home",
       "invalid_auth": "Neplatné používateľské meno alebo heslo",
-      "invalid_host": "Neplatná URL hostiteľa. Prosím zadajte platnú IP adresu alebo hostname.",
+      "rate_limited": "Príliš veľa pokusov o prihlásenie. Počkajte prosím minútu a skúste to znova.",
+      "invalid_host": "Neplatná URL hostiteľa. Prosím zadajte platnú IP adresu alebo názov hostiteľa.",
       "invalid_engine_id": "Neplatné Engine ID. Musí obsahovať 4-12 alfanumerických znakov.",
       "invalid_username": "Používateľské meno nesmie byť prázdne.",
       "invalid_password": "Heslo nesmie byť prázdne.",
@@ -397,14 +443,14 @@
     "step": {
       "init": {
         "title": "Možnosti Evon Smart Home",
-        "description": "Pre zmenu prihlasovacích údajov použite **Prekonfigurovať** z menu integrácie.",
+        "description": "Na zmenu prihlasovacích údajov použite **Prekonfigurovať** z menu integrácie.",
         "data": {
           "sync_areas": "Synchronizovať oblasti z Evon",
           "non_dimmable_lights": "Nestmievateľné svetlá"
         },
         "data_description": {
           "sync_areas": "Automaticky priradiť zariadenia do Home Assistant oblastí na základe ich priradenia miestnosti v Evon systéme. Poznámka: Zmena tejto možnosti znovu načíta integráciu.",
-          "non_dimmable_lights": "Vyberte svetlá, ktoré by mali byť považované za zapnuté/vypnuté len (bez stmievania). Užitočné pre LED pásy pripojené cez PWM stmievače, ktoré potrebujú plný výkon. Poznámka: Zmena tejto možnosti znovu načíta integráciu."
+          "non_dimmable_lights": "Vyberte svetlá, ktoré by mali byť ovládané len zapnutím/vypnutím (bez stmievania). Užitočné pre LED pásy pripojené cez PWM stmievače, ktoré potrebujú plný výkon. Poznámka: Zmena tejto možnosti znovu načíta integráciu."
         },
         "sections": {
           "doors": {
@@ -456,9 +502,9 @@
               "debug_coordinator": "Koordinátor"
             },
             "data_description": {
-              "debug_api": "Zapnúť ladiace protokolovanie pre HTTP API požiadavky a odpovede. Užitočné pre riešenie problémov s pripojením alebo autentizáciou.",
-              "debug_websocket": "Zapnúť ladiace protokolovanie pre WebSocket správy. Užitočné pre riešenie problémov s aktualizáciami v reálnom čase.",
-              "debug_coordinator": "Zapnúť ladiace protokolovanie pre data coordinator. Užitočné pre riešenie problémov so spracovaním dát a aktualizáciami entít."
+              "debug_api": "Zapnúť ladiace protokolovanie pre HTTP API požiadavky a odpovede. Užitočné pri riešení problémov s pripojením alebo autentizáciou.",
+              "debug_websocket": "Zapnúť ladiace protokolovanie pre WebSocket správy. Užitočné pri riešení problémov s aktualizáciami v reálnom čase.",
+              "debug_coordinator": "Zapnúť ladiace protokolovanie pre dátový koordinátor. Užitočné pri riešení problémov so spracovaním dát a aktualizáciami entít."
             }
           },
           "weather": {
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Nepodarilo sa ovládať {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Volanie služby zlyhalo: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} nie je kamera Evon"
+    },
+    "camera_not_found": {
+      "message": "Entita kamery pre prepínač nahrávania {entity_id} sa nenašla"
+    },
+    "scene_failed": {
+      "message": "Nepodarilo sa spustiť scénu {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Nepodarilo sa identifikovať svetlo {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Nepodarilo sa otvoriť dvere {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiátor {name}: zapnutie ešte nebolo potvrdené, skúste ho o niekoľko sekúnd vypnúť znova"
+    },
+    "recording_low_disk": {
+      "message": "Nedostatok voľného miesta na disku na nahrávanie (potrebných {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Nahrávanie zlyhalo: balíky PyAV/Pillow nie sú v tomto prostredí Home Assistant dostupné. Bežne sú súčasťou HA Core; nainštalujte ich príkazom 'pip install PyAV Pillow' v prostredí Pythonu HA."
+    },
+    "recording_no_frames": {
+      "message": "Pre nahrávanie sa nenašli žiadne platné snímky"
     }
   }
 }

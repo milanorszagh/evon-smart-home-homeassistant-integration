@@ -2,8 +2,9 @@
 
 ## Supported versions
 
-Only the latest release receives fixes. Please update through HACS (or by replacing
-`custom_components/evon`) before reporting; older versions are not patched.
+Only the latest release receives fixes. Please update through the Home Assistant
+Marketplace (formerly HACS), or by replacing `custom_components/evon`, before reporting;
+older versions are not patched.
 
 ## Reporting a vulnerability
 
@@ -14,7 +15,7 @@ instead: **Security → Report a vulnerability** on this repository
 Please include:
 
 - the integration version (`version` in `custom_components/evon/manifest.json`, or as
-  shown in HACS) and the Home Assistant version;
+  shown in the Marketplace) and the Home Assistant version;
 - whether the controller is reached locally or through the remote relay;
 - what an attacker can do and from where (local network, the Home Assistant port, the
   relay);

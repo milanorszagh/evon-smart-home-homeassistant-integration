@@ -70,7 +70,11 @@ class EvonDoorbellEvent(EvonEntity, EventEntity):
         """Initialize the event entity."""
         super().__init__(coordinator, instance_id, name, room_name, entry)
         self._attr_unique_id = f"evon_doorbell_{instance_id}"
-        self._last_doorbell_state: bool = False
+        # Seeded from the data present at creation: a doorbell_triggered value that
+        # is already True (latched in the poll after a reload) is not a new ring
+        # (MEDIA-13). None = previous value unknown, the next value only seeds.
+        data = self._get_data()
+        self._last_doorbell_state: bool | None = bool(data.get("doorbell_triggered", False)) if data else None
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -82,13 +86,14 @@ class EvonDoorbellEvent(EvonEntity, EventEntity):
         """Handle updated data from the coordinator."""
         data = self._get_data()
         if data is None:
+            self._last_doorbell_state = None
             super()._handle_coordinator_update()
             return
 
-        current_state = data.get("doorbell_triggered", False)
+        current_state = bool(data.get("doorbell_triggered", False))
 
-        # Fire event on False -> True transition only
-        if current_state and not self._last_doorbell_state:
+        # Fire event on an observed False -> True transition only
+        if current_state and self._last_doorbell_state is False:
             self._trigger_event("ring")
 
         self._last_doorbell_state = current_state

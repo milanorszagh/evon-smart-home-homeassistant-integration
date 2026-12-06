@@ -1,9 +1,8 @@
 /**
  * WebSocket client for Evon Smart Home
  *
- * Using console.warn instead of console.warn throughout this module because
- * MCP stdio transport uses stderr for protocol messages; console.warn writes
- * to stderr and would corrupt the MCP protocol stream.
+ * Logs go through console.warn (stderr) on purpose: the MCP stdio transport
+ * carries JSON-RPC on stdout, so console.log would corrupt the protocol stream.
  *
  * Provides real-time communication with the Evon system via WebSocket.
  * Can be used alongside or instead of the HTTP API for:
@@ -190,48 +189,58 @@ export class EvonWsClient {
       throw new Error("Connection aborted by disconnect()");
     }
 
+    // Detach and drop a previous socket: its late events (a closing handshake can take
+    // up to 30 s) must not touch the new socket's state, and its pending requests can
+    // never be answered on the new one (sequence ids restart at 1).
+    this.detachSocket(new Error("WebSocket replaced by a new connection"));
+
     return new Promise((resolve, reject) => {
-      this.ws = new WebSocket(this.wsHost, "echo-protocol", {
+      const ws = new WebSocket(this.wsHost, "echo-protocol", {
         headers: {
           Origin: this.host,
           Cookie: `token=${this.token}; x-elocs-isrelay=false; x-elocs-token_in_cookie_only=0`,
         },
       });
+      this.ws = ws;
+      let settled = false;
+      const fail = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        reject(error);
+      };
 
       const timeout = setTimeout(() => {
-        this.ws?.close();
-        reject(new Error("WebSocket connection timeout"));
+        fail(new Error("WebSocket connection timeout"));
+        ws.close();
       }, API_TIMEOUT_MS);
 
-      this.ws.on("open", () => {
-        // Wait for Connected message
-      });
+      ws.on("message", (data) => {
+        if (this.ws !== ws) return; // replaced socket
 
-      this.ws.on("message", (data) => {
         // Abort if disconnect was called during connection setup
         if (this.disconnectRequested) {
-          this.ws?.close();
-          reject(new Error("Connection aborted by disconnect()"));
+          ws.close();
+          fail(new Error("Connection aborted by disconnect()"));
           return;
         }
 
-        this.handleMessage(data.toString());
+        const type = this.handleMessage(data.toString());
 
-        // Resolve on first Connected message
-        if (!this.connected) {
+        // Resolve on the Connected handshake frame only
+        if (!settled && type === "Connected") {
+          settled = true;
           this.connected = true;
           clearTimeout(timeout);
 
           // Replace connection-phase error handler with runtime handler
-          const ws = this.ws;
-          if (ws) {
-            ws.removeAllListeners("error");
-            ws.on("error", (error) => {
-              console.warn("WebSocket error:", error.message);
-              this.connected = false;
-              this.rejectAllPending(error);
-            });
-          }
+          ws.removeAllListeners("error");
+          ws.on("error", (error) => {
+            if (this.ws !== ws) return;
+            console.warn("WebSocket error:", error.message);
+            this.connected = false;
+            this.rejectAllPending(error);
+          });
 
           resolve();
           this.startHeartbeat();
@@ -243,17 +252,33 @@ export class EvonWsClient {
         }
       });
 
-      this.ws.on("error", (error) => {
-        clearTimeout(timeout);
-        reject(error);
+      ws.on("error", (error) => {
+        fail(error);
       });
 
-      this.ws.on("close", () => {
+      ws.on("close", () => {
+        fail(new Error("WebSocket closed before the Connected frame"));
+        if (this.ws !== ws) return; // replaced socket
         this.stopHeartbeat();
         this.connected = false;
         this.rejectAllPending(new Error("WebSocket closed"));
       });
     });
+  }
+
+  /**
+   * Stop listening to the current socket, terminate it and reject its pending requests.
+   */
+  private detachSocket(reason: Error): void {
+    const old = this.ws;
+    if (!old) return;
+    this.ws = null;
+    this.stopHeartbeat();
+    this.connected = false;
+    old.removeAllListeners();
+    old.on("error", () => {}); // a late error must not become an uncaught exception
+    old.terminate();
+    this.rejectAllPending(reason);
   }
 
   /**
@@ -268,6 +293,9 @@ export class EvonWsClient {
     }
     this.connected = false;
     this.token = null;
+    // The socket's close handler ignores a socket that is no longer this.ws, so
+    // reject its pending requests here.
+    this.rejectAllPending(new Error("WebSocket closed by disconnect()"));
   }
 
   // --------------------------------------------------------------------------
@@ -384,8 +412,8 @@ export class EvonWsClient {
   }
 
   /**
-   * Subscribe to property changes and get initial values.
-   * Returns the initial values.
+   * Subscribe to property changes. Initial values arrive through the callback
+   * (ValuesChanged); the returned object is always empty.
    */
   async registerValuesChanged(
     subscriptions: PropertySubscription[],
@@ -707,7 +735,8 @@ export class EvonWsClient {
     });
   }
 
-  private handleMessage(data: string): void {
+  /** Process one frame; returns its type ("Connected", "Event", "Callback") or null. */
+  private handleMessage(data: string): string | null {
     try {
       const msg = JSON.parse(data);
       const [type, payload, extra] = msg as [string, unknown, unknown];
@@ -718,7 +747,7 @@ export class EvonWsClient {
         if (userData) {
           this.userData = userData;
         }
-        return;
+        return type;
       }
 
       if (type === "Event") {
@@ -726,7 +755,7 @@ export class EvonWsClient {
         if (event.methodName === "ValuesChanged") {
           this.handleValuesChanged(event.args[0] as { table: ValuesChangedTable });
         }
-        return;
+        return type;
       }
 
       if (type === "Callback") {
@@ -737,10 +766,12 @@ export class EvonWsClient {
           this.pendingRequests.delete(callback.sequenceId);
           pending.resolve(callback.args?.[0] ?? null);
         }
-        return;
+        return type;
       }
+      return null;
     } catch (error) {
       console.warn("Error parsing WebSocket message:", error);
+      return null;
     }
   }
 
@@ -878,9 +909,11 @@ export async function wsControlLight(
 }
 
 /**
- * Control a blind via WebSocket using CallMethod MoveToPosition.
- * When setting only position or angle, the other value defaults to the current cached value
- * or 0 if unknown. For best results, provide both angle and position.
+ * Control a blind via WebSocket using CallMethod MoveToPosition([angle, position]).
+ * MoveToPosition always sets both values. When only position or angle is given, the
+ * other one is read from the blind first (Position / Angle), so a position-only call
+ * keeps the current tilt and vice versa; if that value cannot be read, the call throws
+ * instead of sending 0 (angle 0 / position 0 = fully open). Pass both to skip the read.
  */
 export async function wsControlBlind(
   instanceId: string,
@@ -896,7 +929,24 @@ export async function wsControlBlind(
   } else if (options.action === "stop") {
     await client.stopBlind(instanceId);
   } else if (options.position !== undefined || options.angle !== undefined) {
-    await client.moveBlindToPosition(instanceId, options.angle ?? 0, options.position ?? 0);
+    let { angle, position } = options;
+    if (angle === undefined || position === undefined) {
+      const values = await client.getPropertyValues([{ Instanceid: instanceId, Properties: ["Position", "Angle"] }]);
+      const current = values[instanceId] ?? {};
+      if (angle === undefined) {
+        if (typeof current.Angle !== "number") {
+          throw new Error(`Cannot read the current angle of ${instanceId}; pass both angle and position`);
+        }
+        angle = current.Angle;
+      }
+      if (position === undefined) {
+        if (typeof current.Position !== "number") {
+          throw new Error(`Cannot read the current position of ${instanceId}; pass both angle and position`);
+        }
+        position = current.Position;
+      }
+    }
+    await client.moveBlindToPosition(instanceId, angle, position);
   }
 }
 
@@ -1041,7 +1091,11 @@ export async function wsControlBathroomRadiator(
   if (options.on === true) {
     await client.setBathroomRadiatorOn(instanceId);
   } else if (options.on === false) {
-    // Toggle off - SwitchOff doesn't work via WS, use Switch to toggle
-    await client.toggleBathroomRadiator(instanceId);
+    // SwitchOff is ignored by radiators, so "off" is a Switch toggle, which would turn
+    // a radiator that is already off ON. Toggle only when it reports Output = true.
+    const values = await client.getPropertyValues([{ Instanceid: instanceId, Properties: ["Output"] }]);
+    if (values[instanceId]?.Output === true) {
+      await client.toggleBathroomRadiator(instanceId);
+    }
   }
 }

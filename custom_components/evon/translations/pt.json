@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconectar WebSocket",
-      "description": "Reconectar a conexão WebSocket ao sistema Evon. Use isto se as atualizações em tempo real pararem de funcionar."
+      "description": "Restabelecer a conexão WebSocket ao sistema Evon. Use isto se as atualizações em tempo real pararem de funcionar."
     },
     "set_home_state": {
       "name": "Definir Estado da Casa",
@@ -50,23 +50,23 @@
     },
     "all_climate_comfort": {
       "name": "Todos os Climas em Conforto",
-      "description": "Definir todos os controles de clima para o modo conforto (dia) de uma só vez."
+      "description": "Definir todos os controlos de clima para o modo conforto (dia) de uma só vez."
     },
     "all_climate_eco": {
       "name": "Todos os Climas em Eco",
-      "description": "Definir todos os controles de clima para o modo eco (economia de energia/noite) de uma só vez."
+      "description": "Definir todos os controlos de clima para o modo eco (economia de energia/noite) de uma só vez."
     },
     "all_climate_away": {
       "name": "Todos os Climas em Ausente",
-      "description": "Definir todos os controles de clima para o modo ausente (proteção contra congelamento/calor) de uma só vez. Proteção contra congelamento no modo aquecimento, proteção contra calor no modo arrefecimento."
+      "description": "Definir todos os controlos de clima para o modo ausente (proteção contra congelamento/calor) de uma só vez. Proteção contra congelamento no modo aquecimento, proteção contra calor no modo arrefecimento."
     },
     "start_recording": {
       "name": "Iniciar Gravação",
-      "description": "Iniciar gravação de capturas de uma câmera Evon num ficheiro de vídeo.",
+      "description": "Iniciar gravação de capturas de uma câmara Evon num ficheiro de vídeo.",
       "fields": {
         "entity_id": {
-          "name": "Entidade da Câmera",
-          "description": "A entidade da câmera a gravar."
+          "name": "Entidade da Câmara",
+          "description": "A entidade da câmara a gravar."
         },
         "duration": {
           "name": "Duração",
@@ -76,11 +76,11 @@
     },
     "stop_recording": {
       "name": "Parar Gravação",
-      "description": "Parar uma gravação de câmera ativa e guardar o ficheiro de vídeo.",
+      "description": "Parar uma gravação de câmara ativa e guardar o ficheiro de vídeo.",
       "fields": {
         "entity_id": {
-          "name": "Entidade da Câmera",
-          "description": "A entidade da câmera para parar a gravação."
+          "name": "Entidade da Câmara",
+          "description": "A entidade da câmara cuja gravação deve ser parada."
         }
       }
     }
@@ -107,18 +107,14 @@
         "step": {
           "confirm": {
             "title": "Saídas de relé migradas para entidades light",
-            "description": "As saídas de relé Evon (módulos L1144/L1244) foram migradas de entidades switch para entidades light.\n\n{count} entidades switch foram removidas e substituídas por entidades light: {entities}\n\nPor favor atualize todas as automatizações, dashboards ou scripts que referenciam os IDs antigos das entidades switch para usar os novos IDs das entidades light."
+            "description": "As saídas de relé Evon (módulos L1144/L1244) foram migradas de entidades switch para entidades light.\n\n{count} entidades switch foram removidas e substituídas por entidades light: {entities}\n\nPor favor atualize todas as automatizações, painéis ou scripts que referenciam os IDs antigos das entidades switch para usar os novos IDs das entidades light."
           }
         }
       }
     },
     "websocket_disconnected": {
       "title": "WebSocket Evon desconectado",
-      "description": "A conexão WebSocket com o seu sistema Evon foi perdida. As atualizações em tempo real estão temporariamente indisponíveis e a integração está a utilizar sondagem HTTP como alternativa.\n\nA conexão será restabelecida automaticamente quando disponível. Se o problema persistir, tente chamar o serviço `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Falha na migração da configuração Evon",
-      "description": "A sua configuração Evon Smart Home foi criada com uma versão mais recente da integração (versão {current_version}) e não pode ser usada com a versão atual (suporta até versão {supported_version}).\n\nPor favor atualize a integração Evon Smart Home para a versão mais recente, ou remova e adicione novamente a integração."
+      "description": "A conexão WebSocket com o seu sistema Evon foi perdida. As atualizações em tempo real estão temporariamente indisponíveis e a integração está a utilizar consulta HTTP como alternativa.\n\nA conexão será restabelecida automaticamente quando disponível. Se o problema persistir, tente chamar o serviço `evon.reconnect_websocket`."
     }
   },
   "entity": {
@@ -207,8 +203,8 @@
       "websocket_status": {
         "name": "Estado WebSocket",
         "state": {
-          "connected": "Conectado",
-          "disconnected": "Desconectado",
+          "connected": "Ligado",
+          "disconnected": "Desligado",
           "disabled": "Desativado"
         }
       },
@@ -259,14 +255,53 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dias desde a chuva"
+      },
+      "power": {
+        "name": "Potência"
+      },
+      "energy": {
+        "name": "Energia total"
+      },
+      "energy_24h": {
+        "name": "Energia (24 h móveis)"
+      },
+      "voltage_l1": {
+        "name": "Tensão L1"
+      },
+      "voltage_l2": {
+        "name": "Tensão L2"
+      },
+      "voltage_l3": {
+        "name": "Tensão L3"
+      },
+      "current_l1": {
+        "name": "Corrente L1"
+      },
+      "current_l2": {
+        "name": "Corrente L2"
+      },
+      "current_l3": {
+        "name": "Corrente L3"
+      },
+      "frequency": {
+        "name": "Frequência"
+      },
+      "feed_in_energy": {
+        "name": "Energia injetada total"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Humidade"
       }
     },
     "select": {
       "season_mode": {
         "name": "Modo de Estação",
         "state": {
-          "heating": "Aquecimento (Inverno)",
-          "cooling": "Arrefecimento (Verão)"
+          "heating": "Aquecimento (inverno)",
+          "cooling": "Arrefecimento (verão)"
         }
       },
       "home_state": {
@@ -278,6 +313,16 @@
           "work": "Trabalho"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Captura {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "Capturas de {door}"
     }
   },
   "selector": {
@@ -290,7 +335,7 @@
     "recording_output_format": {
       "options": {
         "mp4": "Apenas MP4",
-        "mp4_and_frames": "MP4 + frames JPEG"
+        "mp4_and_frames": "MP4 + fotogramas JPEG"
       }
     },
     "home_state": {
@@ -303,8 +348,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Aquecimento (Inverno)",
-        "cooling": "Arrefecimento (Verão)"
+        "heating": "Aquecimento (inverno)",
+        "cooling": "Arrefecimento (verão)"
       }
     }
   },
@@ -317,7 +362,7 @@
           "connection_type": "Tipo de conexão"
         },
         "data_description": {
-          "connection_type": "**Rede local** é recomendada para tempos de resposta mais rápidos e melhor confiabilidade. Use **Acesso remoto** apenas quando conectar de fora da sua rede doméstica."
+          "connection_type": "**Rede local** é recomendada para tempos de resposta mais rápidos e melhor fiabilidade. Use **Acesso remoto** apenas quando conectar de fora da sua rede doméstica."
         }
       },
       "local": {
@@ -342,7 +387,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Re-autenticar Evon Smart Home",
+        "title": "Reautenticar Evon Smart Home",
         "description": "As credenciais do seu sistema Evon Smart Home já não são válidas. Introduza as suas credenciais atualizadas.",
         "data": {
           "username": "Nome de utilizador",
@@ -381,7 +426,8 @@
     "error": {
       "cannot_connect": "Falha ao conectar ao Evon Smart Home",
       "invalid_auth": "Nome de utilizador ou palavra-passe inválidos",
-      "invalid_host": "URL do host inválido. Por favor insira um endereço IP ou hostname válido.",
+      "rate_limited": "Demasiadas tentativas de início de sessão. Aguarde um minuto e tente novamente.",
+      "invalid_host": "URL do host inválido. Por favor insira um endereço IP ou nome do anfitrião válido.",
       "invalid_engine_id": "Engine ID inválido. Deve ter 4-12 caracteres alfanuméricos.",
       "invalid_username": "Nome de utilizador não pode estar vazio.",
       "invalid_password": "Palavra-passe não pode estar vazia.",
@@ -389,7 +435,7 @@
     },
     "abort": {
       "already_configured": "Este sistema Evon já está configurado",
-      "reauth_successful": "Re-autenticação bem-sucedida",
+      "reauth_successful": "Reautenticação bem-sucedida",
       "reconfigure_successful": "Configuração atualizada com sucesso"
     }
   },
@@ -404,7 +450,7 @@
         },
         "data_description": {
           "sync_areas": "Atribuir automaticamente dispositivos a áreas do Home Assistant com base na sua atribuição de divisão no sistema Evon. Nota: Alterar esta opção irá recarregar a integração.",
-          "non_dimmable_lights": "Selecione luzes que devem ser tratadas apenas como ligar/desligar (sem regulação). Útil para tiras LED conectadas via dimmers PWM que precisam de energia total. Nota: Alterar esta opção irá recarregar a integração."
+          "non_dimmable_lights": "Selecione luzes que devem ser tratadas apenas como ligar/desligar (sem regulação). Útil para tiras LED conectadas via reguladores PWM que precisam de energia total. Nota: Alterar esta opção irá recarregar a integração."
         },
         "sections": {
           "doors": {
@@ -423,8 +469,8 @@
               "scan_interval": "Intervalo de consulta (segundos)"
             },
             "data_description": {
-              "http_only": "Desativar WebSocket e usar apenas polling HTTP. WebSocket é recomendado para atualizações de estado instantâneas. Ative isto apenas se tiver problemas de conexão com WebSocket. Nota: Alterar esta opção irá recarregar a integração.",
-              "scan_interval": "Com que frequência obter estados de dispositivos via polling HTTP. Usado apenas como fallback quando WebSocket está ativado, ou como método primário quando o modo apenas HTTP está ativado."
+              "http_only": "Desativar WebSocket e usar apenas consulta HTTP. WebSocket é recomendado para atualizações de estado instantâneas. Ative isto apenas se tiver problemas de conexão com WebSocket. Nota: Alterar esta opção irá recarregar a integração.",
+              "scan_interval": "Com que frequência obter estados de dispositivos via consulta HTTP. Usado apenas como alternativa quando WebSocket está ativado, ou como método primário quando o modo apenas HTTP está ativado."
             }
           },
           "buttons": {
@@ -437,28 +483,28 @@
             }
           },
           "recording": {
-            "name": "Gravação de Câmera",
+            "name": "Gravação de Câmara",
             "data": {
               "max_recording_duration": "Duração máxima de gravação (segundos)",
               "recording_output_format": "Formato de saída da gravação"
             },
             "data_description": {
-              "max_recording_duration": "Duração máxima para gravações de câmera em segundos (30-3600). Previne que gravações esquecidas encham o espaço em disco.",
-              "recording_output_format": "Escolha se deseja guardar apenas o vídeo MP4, ou também manter frames JPEG individuais."
+              "max_recording_duration": "Duração máxima para gravações de câmara em segundos (30-3600). Evita que gravações esquecidas encham o espaço em disco.",
+              "recording_output_format": "Escolha se deseja guardar apenas o vídeo MP4, ou também manter fotogramas JPEG individuais."
             }
           },
           "debug": {
-            "name": "Registo de Debug",
-            "description": "Ativar registo verboso para resolução de problemas.",
+            "name": "Registo de depuração",
+            "description": "Ativar registo detalhado para resolução de problemas.",
             "data": {
               "debug_api": "API",
               "debug_websocket": "WebSocket",
               "debug_coordinator": "Coordenador"
             },
             "data_description": {
-              "debug_api": "Ativar registo de debug para pedidos e respostas HTTP API. Útil para resolver problemas de conexão ou autenticação.",
-              "debug_websocket": "Ativar registo de debug para mensagens WebSocket. Útil para resolver problemas de atualização em tempo real.",
-              "debug_coordinator": "Ativar registo de debug para o coordenador de dados. Útil para resolver problemas de processamento de dados e atualizações de entidades."
+              "debug_api": "Ativar registo de depuração para pedidos e respostas HTTP API. Útil para resolver problemas de conexão ou autenticação.",
+              "debug_websocket": "Ativar registo de depuração para mensagens WebSocket. Útil para resolver problemas de atualização em tempo real.",
+              "debug_coordinator": "Ativar registo de depuração para o coordenador de dados. Útil para resolver problemas de processamento de dados e atualizações de entidades."
             }
           },
           "weather": {
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Não foi possível controlar {name}: {error}"
+    },
+    "service_failed": {
+      "message": "A chamada do serviço falhou: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} não é uma câmara Evon"
+    },
+    "camera_not_found": {
+      "message": "Entidade da câmara não encontrada para o interruptor de gravação {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Não foi possível executar a cena {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Não foi possível identificar a luz {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Não foi possível abrir a porta {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiador {name}: ligação ainda não confirmada, tente desligá-lo novamente dentro de alguns segundos"
+    },
+    "recording_low_disk": {
+      "message": "Espaço livre em disco insuficiente para gravar (são necessários {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "A gravação falhou: os pacotes PyAV/Pillow não estão disponíveis neste ambiente do Home Assistant. Normalmente são incluídos no HA Core; instale-os com 'pip install PyAV Pillow' no ambiente Python do HA."
+    },
+    "recording_no_frames": {
+      "message": "Não foram encontrados fotogramas válidos para a gravação"
     }
   }
 }

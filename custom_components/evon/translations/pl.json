@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Połącz ponownie WebSocket",
-      "description": "Połącz ponownie połączenie WebSocket z systemem Evon. Użyj tego, jeśli aktualizacje w czasie rzeczywistym przestaną działać."
+      "description": "Nawiąż ponownie połączenie WebSocket z systemem Evon. Użyj tego, jeśli aktualizacje w czasie rzeczywistym przestaną działać."
     },
     "set_home_state": {
       "name": "Ustaw stan domu",
@@ -96,7 +96,7 @@
         "step": {
           "confirm": {
             "title": "Przestarzałe encje zostały usunięte",
-            "description": "Integracja Evon usunęła {count} encji, które nie istnieją już w Twoim systemie Evon.\n\nUsunięte encje: {entities}\n\nMoże się to zdarzyć, gdy urządzenia są usuwane lub zmieniane nazwy w konfiguracji Evon. Nie jest wymagane żadne działanie - to tylko powiadomienie informacyjne."
+            "description": "Integracja Evon usunęła {count} encji, które nie istnieją już w Twoim systemie Evon.\n\nUsunięte encje: {entities}\n\nMoże się to zdarzyć, gdy urządzenia są usuwane lub zmieniane są ich nazwy w konfiguracji Evon. Nie jest wymagane żadne działanie - to tylko powiadomienie informacyjne."
           }
         }
       }
@@ -115,10 +115,6 @@
     "websocket_disconnected": {
       "title": "WebSocket Evon rozłączony",
       "description": "Połączenie WebSocket z systemem Evon zostało utracone. Aktualizacje w czasie rzeczywistym są tymczasowo niedostępne, a integracja korzysta z odpytywania HTTP jako rozwiązania awaryjnego.\n\nPołączenie zostanie automatycznie przywrócone, gdy będzie dostępne. Jeśli problem się utrzymuje, spróbuj wywołać usługę `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Migracja konfiguracji Evon nie powiodła się",
-      "description": "Twoja konfiguracja Evon Smart Home została utworzona przy użyciu nowszej wersji integracji (wersja {current_version}) i nie może być użyta z obecną wersją (obsługuje do wersji {supported_version}).\n\nZaktualizuj integrację Evon Smart Home do najnowszej wersji lub usuń i dodaj ponownie integrację."
     }
   },
   "entity": {
@@ -128,7 +124,7 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "ring": "Dzwonek"
+              "ring": "Dzwonienie"
             }
           }
         }
@@ -259,14 +255,53 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dni od deszczu"
+      },
+      "power": {
+        "name": "Moc"
+      },
+      "energy": {
+        "name": "Energia łącznie"
+      },
+      "energy_24h": {
+        "name": "Energia (kroczące 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napięcie L1"
+      },
+      "voltage_l2": {
+        "name": "Napięcie L2"
+      },
+      "voltage_l3": {
+        "name": "Napięcie L3"
+      },
+      "current_l1": {
+        "name": "Prąd L1"
+      },
+      "current_l2": {
+        "name": "Prąd L2"
+      },
+      "current_l3": {
+        "name": "Prąd L3"
+      },
+      "frequency": {
+        "name": "Częstotliwość"
+      },
+      "feed_in_energy": {
+        "name": "Energia oddana łącznie"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Wilgotność"
       }
     },
     "select": {
       "season_mode": {
         "name": "Tryb sezonu",
         "state": {
-          "heating": "Ogrzewanie (Zima)",
-          "cooling": "Chłodzenie (Lato)"
+          "heating": "Ogrzewanie (zima)",
+          "cooling": "Chłodzenie (lato)"
         }
       },
       "home_state": {
@@ -278,6 +313,16 @@
           "work": "Praca"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Migawka {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – migawki"
     }
   },
   "selector": {
@@ -303,8 +348,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Ogrzewanie (Zima)",
-        "cooling": "Chłodzenie (Lato)"
+        "heating": "Ogrzewanie (zima)",
+        "cooling": "Chłodzenie (lato)"
       }
     }
   },
@@ -321,7 +366,7 @@
         }
       },
       "local": {
-        "title": "Połączenie sieciowe lokalne",
+        "title": "Połączenie w sieci lokalnej",
         "description": "Wprowadź szczegóły lokalnego połączenia Evon Smart Home. Adres IP można znaleźć w routerze lub ustawieniach systemu Evon.",
         "data": {
           "host": "URL hosta lub adres IP",
@@ -381,6 +426,7 @@
     "error": {
       "cannot_connect": "Nie udało się połączyć z Evon Smart Home",
       "invalid_auth": "Nieprawidłowa nazwa użytkownika lub hasło",
+      "rate_limited": "Zbyt wiele prób logowania. Odczekaj minutę i spróbuj ponownie.",
       "invalid_host": "Nieprawidłowy URL hosta. Wprowadź prawidłowy adres IP lub nazwę hosta.",
       "invalid_engine_id": "Nieprawidłowy Engine ID. Musi zawierać 4-12 znaków alfanumerycznych.",
       "invalid_username": "Nazwa użytkownika nie może być pusta.",
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Nie udało się wykonać polecenia dla {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Wywołanie usługi nie powiodło się: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} nie jest kamerą Evon"
+    },
+    "camera_not_found": {
+      "message": "Nie znaleziono encji kamery dla przełącznika nagrywania {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Nie udało się uruchomić sceny {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Nie udało się zidentyfikować światła {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Nie udało się otworzyć drzwi {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Grzejnik {name}: włączenie nie zostało jeszcze potwierdzone, spróbuj go wyłączyć ponownie za kilka sekund"
+    },
+    "recording_low_disk": {
+      "message": "Za mało wolnego miejsca na dysku do nagrywania (wymagane {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Nagrywanie nie powiodło się: pakiety PyAV/Pillow nie są dostępne w tym środowisku Home Assistant. Zwykle są dostarczane z HA Core; zainstaluj je poleceniem 'pip install PyAV Pillow' w środowisku Pythona HA."
+    },
+    "recording_no_frames": {
+      "message": "Nie znaleziono prawidłowych klatek do nagrania"
     }
   }
 }

@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Riconnetti WebSocket",
-      "description": "Riconnetti la connessione WebSocket al sistema Evon. Usa questo se gli aggiornamenti in tempo reale smettono di funzionare."
+      "description": "Ristabilisci la connessione WebSocket con il sistema Evon. Usalo se gli aggiornamenti in tempo reale smettono di funzionare."
     },
     "set_home_state": {
       "name": "Imposta stato casa",
@@ -80,7 +80,7 @@
       "fields": {
         "entity_id": {
           "name": "Entità telecamera",
-          "description": "L'entità telecamera da fermare la registrazione."
+          "description": "L'entità telecamera di cui fermare la registrazione."
         }
       }
     }
@@ -115,10 +115,6 @@
     "websocket_disconnected": {
       "title": "WebSocket Evon disconnesso",
       "description": "La connessione WebSocket al tuo sistema Evon è stata persa. Gli aggiornamenti in tempo reale sono temporaneamente non disponibili e l'integrazione sta utilizzando il polling HTTP come fallback.\n\nLa connessione si ristabilirà automaticamente quando disponibile. Se il problema persiste, prova a chiamare il servizio `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Migrazione configurazione Evon fallita",
-      "description": "La tua configurazione Evon Smart Home è stata creata con una versione più recente dell'integrazione (versione {current_version}) e non può essere utilizzata con la versione attuale (supporta fino alla versione {supported_version}).\n\nAggiorna l'integrazione Evon Smart Home all'ultima versione, oppure rimuovi e riaggiungi l'integrazione."
     }
   },
   "entity": {
@@ -128,7 +124,7 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "ring": "Suoneria"
+              "ring": "Squillo"
             }
           }
         }
@@ -259,14 +255,53 @@
       },
       "weather_last_rain_in_days": {
         "name": "Giorni dall'ultima pioggia"
+      },
+      "power": {
+        "name": "Potenza"
+      },
+      "energy": {
+        "name": "Energia totale"
+      },
+      "energy_24h": {
+        "name": "Energia (24 h mobili)"
+      },
+      "voltage_l1": {
+        "name": "Tensione L1"
+      },
+      "voltage_l2": {
+        "name": "Tensione L2"
+      },
+      "voltage_l3": {
+        "name": "Tensione L3"
+      },
+      "current_l1": {
+        "name": "Corrente L1"
+      },
+      "current_l2": {
+        "name": "Corrente L2"
+      },
+      "current_l3": {
+        "name": "Corrente L3"
+      },
+      "frequency": {
+        "name": "Frequenza"
+      },
+      "feed_in_energy": {
+        "name": "Energia immessa totale"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Umidità"
       }
     },
     "select": {
       "season_mode": {
         "name": "Modalità stagionale",
         "state": {
-          "heating": "Riscaldamento (Inverno)",
-          "cooling": "Raffreddamento (Estate)"
+          "heating": "Riscaldamento (inverno)",
+          "cooling": "Raffreddamento (estate)"
         }
       },
       "home_state": {
@@ -278,6 +313,16 @@
           "work": "Lavoro"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Istantanea {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "Istantanee di {door}"
     }
   },
   "selector": {
@@ -303,8 +348,8 @@
     },
     "season_mode": {
       "options": {
-        "heating": "Riscaldamento (Inverno)",
-        "cooling": "Raffreddamento (Estate)"
+        "heating": "Riscaldamento (inverno)",
+        "cooling": "Raffreddamento (estate)"
       }
     }
   },
@@ -342,7 +387,7 @@
         }
       },
       "reauth_confirm": {
-        "title": "Ri-autenticare Evon Smart Home",
+        "title": "Riautentica Evon Smart Home",
         "description": "Le credenziali del sistema Evon Smart Home non sono più valide. Inserisci le credenziali aggiornate.",
         "data": {
           "username": "Nome utente",
@@ -381,6 +426,7 @@
     "error": {
       "cannot_connect": "Impossibile connettersi a Evon Smart Home",
       "invalid_auth": "Nome utente o password non validi",
+      "rate_limited": "Troppi tentativi di accesso. Attendi un minuto e riprova.",
       "invalid_host": "URL host non valido. Inserisci un indirizzo IP o nome host valido.",
       "invalid_engine_id": "Engine ID non valido. Deve essere di 4-12 caratteri alfanumerici.",
       "invalid_username": "Il nome utente non può essere vuoto.",
@@ -389,7 +435,7 @@
     },
     "abort": {
       "already_configured": "Questo sistema Evon è già configurato",
-      "reauth_successful": "Ri-autenticazione riuscita",
+      "reauth_successful": "Riautenticazione riuscita",
       "reconfigure_successful": "Configurazione aggiornata con successo"
     }
   },
@@ -423,7 +469,7 @@
               "scan_interval": "Intervallo di polling (secondi)"
             },
             "data_description": {
-              "http_only": "Disabilita WebSocket e usa solo il polling HTTP. WebSocket è consigliato per aggiornamenti di stato istantanei. Abilita questo solo se riscontri problemi di connessione con WebSocket. Nota: La modifica di questa opzione ricaricherà l'integrazione.",
+              "http_only": "Disabilita WebSocket e usa solo il polling HTTP. WebSocket è consigliato per aggiornamenti di stato istantanei. Abilitalo solo se riscontri problemi di connessione con WebSocket. Nota: La modifica di questa opzione ricaricherà l'integrazione.",
               "scan_interval": "Quanto spesso recuperare gli stati dei dispositivi tramite polling HTTP. Utilizzato solo come fallback quando WebSocket è abilitato, o come metodo primario quando è abilitata la modalità solo HTTP."
             }
           },
@@ -449,7 +495,7 @@
           },
           "debug": {
             "name": "Log di debug",
-            "description": "Abilita la registrazione dettagliata per la risoluzione dei problemi.",
+            "description": "Abilita il log dettagliato per la risoluzione dei problemi.",
             "data": {
               "debug_api": "API",
               "debug_websocket": "WebSocket",
@@ -468,12 +514,47 @@
               "weather_station_id": "ID stazione meteo"
             },
             "data_description": {
-              "weather_home_connect_id": "Opzionale. Impostare solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza del proxy Home Connect (es. evonHomeConnect4939). Impostare entrambi gli ID; lasciarli entrambi vuoti per il rilevamento automatico.",
-              "weather_station_id": "Opzionale. Impostare solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza della stazione meteo (es. WeatherStation1525). Impostare entrambi gli ID; lasciarli entrambi vuoti per il rilevamento automatico."
+              "weather_home_connect_id": "Opzionale. Imposta solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza del proxy Home Connect (es. evonHomeConnect4939). Imposta entrambi gli ID; lasciali entrambi vuoti per il rilevamento automatico.",
+              "weather_station_id": "Opzionale. Imposta solo se la stazione meteo non viene trovata automaticamente. L'ID dell'istanza della stazione meteo (es. WeatherStation1525). Imposta entrambi gli ID; lasciali entrambi vuoti per il rilevamento automatico."
             }
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Impossibile controllare {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Chiamata al servizio non riuscita: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} non è una telecamera Evon"
+    },
+    "camera_not_found": {
+      "message": "Entità telecamera non trovata per l'interruttore di registrazione {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Impossibile eseguire la scena {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Impossibile identificare la luce {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Impossibile aprire la porta {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiatore {name}: accensione non ancora confermata, riprova a spegnerlo tra qualche secondo"
+    },
+    "recording_low_disk": {
+      "message": "Spazio libero su disco insufficiente per registrare (servono {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Registrazione non riuscita: i pacchetti PyAV/Pillow non sono disponibili in questo ambiente Home Assistant. Normalmente sono inclusi in HA Core; installali con 'pip install PyAV Pillow' nell'ambiente Python di HA."
+    },
+    "recording_no_frames": {
+      "message": "Nessun fotogramma valido trovato per la registrazione"
     }
   }
 }

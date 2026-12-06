@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
+from .base_entity import hub_link
 from .const import DOMAIN, ENTITY_TYPE_SECURITY_DOORS
 from .coordinator import EvonDataUpdateCoordinator
 
@@ -59,6 +60,7 @@ class EvonDoorbellSnapshot(CoordinatorEntity[EvonDataUpdateCoordinator], ImageEn
     """Representation of a doorbell snapshot image."""
 
     _attr_has_entity_name = True
+    _attr_translation_key = "snapshot"
 
     def __init__(
         self,
@@ -78,6 +80,7 @@ class EvonDoorbellSnapshot(CoordinatorEntity[EvonDataUpdateCoordinator], ImageEn
         self._index = index
         self._entry = entry
         self._attr_unique_id = f"evon_snapshot_{door_id}_{index}"
+        self._attr_translation_placeholders = {"index": str(index + 1)}
         self._cached_image: bytes | None = None
         self._cached_path: str | None = None
 
@@ -91,22 +94,16 @@ class EvonDoorbellSnapshot(CoordinatorEntity[EvonDataUpdateCoordinator], ImageEn
         return snapshot is not None
 
     @property
-    def name(self) -> str:
-        """Return the name of the image entity."""
-        return f"Snapshot {self._index + 1}"
-
-    @property
     def device_info(self) -> DeviceInfo:
         """Return device info - create a dedicated snapshots device."""
-        info = DeviceInfo(
+        return DeviceInfo(
             identifiers={(DOMAIN, f"{self._entry.entry_id}_snapshots_{self._door_id}")},
-            name=f"{self._door_name} Snapshots",
+            translation_key="door_snapshots",
+            translation_placeholders={"door": self._door_name},
             manufacturer="Evon",
             model="Doorbell Snapshots",
+            **hub_link(self.coordinator),
         )
-        if (hub_device_id := self.coordinator.hub_device_id) is not None:
-            info["via_device_id"] = hub_device_id
-        return info
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

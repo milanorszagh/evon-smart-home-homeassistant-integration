@@ -14,7 +14,7 @@
     },
     "reconnect_websocket": {
       "name": "Reconnect WebSocket",
-      "description": "Reconnect the WebSocket connection to the Evon system. Use this if real-time updates stop working."
+      "description": "Re-establish the WebSocket connection to the Evon system. Use this if real-time updates stop working."
     },
     "set_home_state": {
       "name": "Set Home State",
@@ -96,7 +96,7 @@
         "step": {
           "confirm": {
             "title": "Stale entities were removed",
-            "description": "The Evon integration removed {count} entities that no longer exist in your Evon system.\n\nRemoved entities: {entities}\n\nThis can happen when devices are removed or renamed in your Evon configuration. No action is required - this is just an informational notice."
+            "description": "The Evon integration removed {count} entities that no longer exist in your Evon system.\n\nRemoved entities: {entities}\n\nThis can happen when devices are removed or renamed in your Evon configuration. No action is required; this is just an informational notice."
           }
         }
       }
@@ -115,10 +115,6 @@
     "websocket_disconnected": {
       "title": "Evon WebSocket disconnected",
       "description": "The WebSocket connection to your Evon system has been lost. Real-time updates are temporarily unavailable and the integration is using HTTP polling as fallback.\n\nThe connection will automatically reconnect when available. If this persists, try calling the `evon.reconnect_websocket` service."
-    },
-    "config_migration_failed": {
-      "title": "Evon configuration migration failed",
-      "description": "Your Evon Smart Home configuration was created with a newer version of the integration (version {current_version}) and cannot be used with the current version (supports up to version {supported_version}).\n\nPlease update the Evon Smart Home integration to the latest version, or remove and re-add the integration."
     }
   },
   "entity": {
@@ -259,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Days Since Rain"
+      },
+      "power": {
+        "name": "Power"
+      },
+      "energy": {
+        "name": "Energy Total"
+      },
+      "energy_24h": {
+        "name": "Energy (24h Rolling)"
+      },
+      "voltage_l1": {
+        "name": "Voltage L1"
+      },
+      "voltage_l2": {
+        "name": "Voltage L2"
+      },
+      "voltage_l3": {
+        "name": "Voltage L3"
+      },
+      "current_l1": {
+        "name": "Current L1"
+      },
+      "current_l2": {
+        "name": "Current L2"
+      },
+      "current_l3": {
+        "name": "Current L3"
+      },
+      "frequency": {
+        "name": "Frequency"
+      },
+      "feed_in_energy": {
+        "name": "Feed-in Energy Total"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Humidity"
       }
     },
     "select": {
@@ -278,6 +313,16 @@
           "work": "Work"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Snapshot {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} Snapshots"
     }
   },
   "selector": {
@@ -381,8 +426,9 @@
     "error": {
       "cannot_connect": "Failed to connect to Evon Smart Home",
       "invalid_auth": "Invalid username or password",
+      "rate_limited": "Too many login attempts. Please wait a minute and try again.",
       "invalid_host": "Invalid host URL. Please enter a valid IP address or hostname.",
-      "invalid_engine_id": "Invalid Engine ID. Must be 4-12 alphanumeric characters.",
+      "invalid_engine_id": "Invalid Engine ID. Must be 4–12 alphanumeric characters.",
       "invalid_username": "Username cannot be empty.",
       "invalid_password": "Password cannot be empty.",
       "unknown": "Unexpected error"
@@ -424,7 +470,7 @@
             },
             "data_description": {
               "http_only": "Disable WebSocket and use HTTP polling only. WebSocket is recommended for instant state updates. Only enable this if you experience connection issues with WebSocket. Note: Changing this option will reload the integration.",
-              "scan_interval": "How often to fetch device states via HTTP polling. Only used as fallback when WebSocket is enabled, or as primary method when HTTP only mode is enabled."
+              "scan_interval": "How often to fetch device states via HTTP polling. Only used as fallback when WebSocket is enabled, or as primary method when HTTP-only mode is enabled."
             }
           },
           "buttons": {
@@ -443,7 +489,7 @@
               "recording_output_format": "Recording output format"
             },
             "data_description": {
-              "max_recording_duration": "Maximum duration for camera recordings in seconds (30-3600). Prevents forgotten recordings from filling up disk space.",
+              "max_recording_duration": "Maximum duration for camera recordings in seconds (30–3600). Prevents forgotten recordings from filling up disk space.",
               "recording_output_format": "Choose whether to save only the MP4 video, or also keep individual JPEG frames."
             }
           },
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Failed to control {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Service call failed: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} is not an Evon camera"
+    },
+    "camera_not_found": {
+      "message": "Camera entity not found for recording switch {entity_id}"
+    },
+    "scene_failed": {
+      "message": "Failed to execute scene {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Failed to identify light {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Failed to open door {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiator {name}: turn-on not confirmed yet, try turning it off again in a few seconds"
+    },
+    "recording_low_disk": {
+      "message": "Not enough free disk space to record (need {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Recording failed: the PyAV/Pillow packages are not available in this Home Assistant environment. They normally ship with HA Core; install them with 'pip install PyAV Pillow' in the HA Python environment."
+    },
+    "recording_no_frames": {
+      "message": "No valid frames found for recording"
     }
   }
 }

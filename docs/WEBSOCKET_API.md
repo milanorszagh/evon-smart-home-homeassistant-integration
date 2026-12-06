@@ -65,8 +65,10 @@ The sub-protocol (`echo-protocol`) and the message format are identical; the rel
 - **Liveness:** the socket is opened with aiohttp's `heartbeat=WS_HEARTBEAT_INTERVAL` (30 s). That ping/pong is the *only* dead-peer detector — there is deliberately no timeout around `receive()` (one was removed in v1.22.1 because quiet-but-healthy controllers were being disconnected every few minutes). A dead peer surfaces as an `ERROR` or `CLOSED` frame.
 - **Handshake:** after the socket opens, `_wait_for_connected()` waits up to 10 s for the server's `Connected` message; anything else (timeout, early close, unexpected first frame) counts as a failed handshake and is retried with backoff.
 - **Close frames:** `CLOSE`, `CLOSING` and `CLOSED` frames all trigger a clean disconnect followed by a reconnect (`CLOSING` used to be ignored; fixed in v1.23.0, #11). `ERROR` frames do the same.
-- **Disconnect:** pending RPC requests are rejected with `EvonWsNotConnectedError`, the token is cleared and the connection-state callback fires.
-- **Reconnect backoff:** exponential, starting at `DEFAULT_WS_RECONNECT_DELAY` (5 s) and doubling up to `WS_RECONNECT_MAX_DELAY` (300 s), with ±25 % jitter (`WS_RECONNECT_JITTER = 0.25`). The delay resets to 5 s only after a *confirmed* handshake. `sequenceId` restarts at 1 on every connect.
+- **Opening:** `ws_connect` is bounded by `WS_CONNECT_TIMEOUT` (15 s; the aiohttp session default is 300 s) and closing waits at most `WS_CLOSE_TIMEOUT` (10 s) for the server's CLOSE reply. A failed connect logs `WebSocket connection failed: …` at WARNING without traceback.
+- **Disconnect:** pending RPC requests are rejected with `EvonWsConnectionLostError` (the frame was sent and may still execute — callers must not re-send non-idempotent commands), the token is cleared and the connection-state callback fires. A failed `send_str` raises `EvonWsNotConnectedError` instead (the frame never left).
+- **Stale requests:** a 15 s cleanup task fails requests older than 2× their own timeout with `EvonWsTimeoutError` (never `cancel()`).
+- **Reconnect backoff:** exponential, starting at `DEFAULT_WS_RECONNECT_DELAY` (5 s) and doubling up to `WS_RECONNECT_MAX_DELAY` (300 s), with ±25 % jitter (`WS_RECONNECT_JITTER = 0.25`). The delay resets to 5 s only after a *confirmed* handshake. When the server closes a session after a good handshake, the client also waits before reconnecting (`WebSocket closed by the server after N s; reconnecting in X seconds`): from 5 s if the connection lasted `WS_STABLE_CONNECTION_SECONDS` (60 s), otherwise continuing the backoff that was in force before the handshake. `sequenceId` restarts at 1 on every connect.
 - **Resubscribe:** after a successful reconnect the stored subscription list is re-registered by `_resubscribe()`, retried up to `WS_RESUBSCRIBE_MAX_ATTEMPTS` (3) times with `WS_RESUBSCRIBE_RETRY_DELAY` (2 s) between attempts.
 
 **MCP server client (`src/ws-client.ts`, constants in `src/constants.ts`):**
@@ -413,7 +415,10 @@ Consequences for clients:
   integration keeps at most `WS_CONTROL_MAX_IN_FLIGHT` (2) control requests in flight
   (`asyncio.Semaphore` in `EvonApi.call_method()`); more concurrency adds nothing.
 - Re-sending a timed-out command (the HTTP fallback) duplicates it; fine for idempotent
-  methods such as `SwitchOff`, wrong for toggles.
+  methods such as `SwitchOff`, wrong for toggles, scenes and pulses. The HA integration marks
+  the radiator `Switch`, scene `Execute` and intercom `SwitchOnFor` as
+  `WsControlMapping(idempotent=False)` and sends them at most once
+  (`EvonApi._send_once_over_ws()`): HTTP only when the frame provably never left.
 - The `MaxMethodCalls: 20` / `SaveMethodCalls` properties on `Base.bLight` belong to the
   controller's method-call history (`GetMethodCalls`), not to a concurrency limit.
 
@@ -1033,7 +1038,7 @@ release. The pulse length is passed as a **string**; this is the HTTP call captu
 The controller answers with a normal `Callback` (~35 ms). `DoorOpenTriggered` and `IsDoorOpen`
 do not change on the pulse — they follow the physical door contact. The HA integration exposes it
 as a `button` entity per intercom (`EvonIntercomDoorButton`, disabled by default) through
-`EvonApi.open_intercom_door()`; the HTTP fallback is the same call.
+`EvonApi.open_intercom_door()`; the HTTP fallback is the same call and is used only when the WebSocket frame provably never left — after a timeout or a disconnect while waiting for the reply the integration raises instead of re-sending, because a second pulse would release the door again.
 
 **Doorbell Switch Properties (e.g., `Intercom2N1000.DoorSwitch`):**
 | Property | Type | Description |
@@ -1394,4 +1399,4 @@ Fetch saved pictures via: `http://{evon-host}{imageUrlClient}` with token cookie
 
 **Test Scripts (repository root — `scripts/` is gitignored apart from the two deploy helpers):**
 - `ws-security-door.mjs` - Security door / intercom / doorbell event monitor via WebSocket
-- `ws-switch-listener.mjs` - Early physical-button listener experiment; its header still records the pre-February-2026 negative finding (see "Note on Earlier Testing" above — subscribing to `IsOn` does work)
+- `ws-switch-listener.mjs` - Early physical-button listener experiment (pre-February 2026, marked historical in its header): it subscribes to `Base.bSwitchUniversal`, not `SmartCOM.Switch` (see "Note on Earlier Testing" above — subscribing to `IsOn` on `SmartCOM.Switch` does work)

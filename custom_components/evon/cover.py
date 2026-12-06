@@ -142,7 +142,7 @@ class EvonCover(EvonEntity, CoverEntity):
 
         # Initialize API caches for WebSocket control
         if data:
-            api.update_blind_position(instance_id, data.get("position", 0))
+            api.update_blind_position(instance_id, data.get("position"))
             api.update_blind_angle(instance_id, data.get("angle", 0))
 
     def _reset_optimistic_state(self) -> None:
@@ -171,7 +171,10 @@ class EvonCover(EvonEntity, CoverEntity):
         if data:
             # Evon: 0=open, 100=closed
             # Home Assistant: 0=closed, 100=open
-            return 100 - data.get("position", 0)
+            # A missing position is unknown (None); is_closed is then None too.
+            position = data.get("position")
+            if position is not None:
+                return 100 - position
         return None
 
     @property
@@ -232,7 +235,7 @@ class EvonCover(EvonEntity, CoverEntity):
         data = self._get_data()
         if data:
             # Evon native values (for debugging)
-            attrs["evon_position"] = data.get("position", 0)  # 0=open, 100=closed
+            attrs["evon_position"] = data.get("position")  # 0=open, 100=closed; None=unknown
             attrs["evon_angle"] = data.get("angle", 0)  # 0=open, 100=closed
         return attrs
 
@@ -259,9 +262,11 @@ class EvonCover(EvonEntity, CoverEntity):
             # (position/tilt optimistic flags are gone — nothing to "protect").
             # Same as async_stop_cover (Fix #3): this toggle-stop is functionally
             # a stop, so leaving a stale timestamp would keep quiesce suppressing
-            # updates for state that no longer exists, and a wall-switch-initiated
-            # move stopped this way would set is_moving=False with no timestamp at
-            # all — the 30s backstop could never clear it.
+            # updates for state that no longer exists. The remaining optimistic
+            # is_moving=False (no direction) has no timestamp, so the 30 s backstop
+            # does not cover it; it is inert for the UI (is_opening/is_closing need
+            # a direction) and is cleared by the next update reporting the blind
+            # stopped.
             self._optimistic_state_set_at = None
             self.async_write_ha_state()
 
@@ -270,11 +275,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.open_all_blinds()
                 else:
                     await self._api.open_blind(self._instance_id)
-            except EvonApiError:
-                self._optimistic_is_moving = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
 
             # Small delay then update state again to ensure UI reflects stopped state
             await asyncio.sleep(COVER_STOP_DELAY)
@@ -287,10 +290,14 @@ class EvonCover(EvonEntity, CoverEntity):
                 self._schedule_post_command_recheck(recheck_snapshot)
         else:
             # Blind is stopped - this will start opening
-            self._optimistic_position = 100
-            self._optimistic_is_moving = True  # Mark as moving so next click knows to stop
-            self._optimistic_direction = "opening"
             device_reported_target = self._device_reports_blind_target(data, position=0)
+            self._optimistic_position = 100
+            if not device_reported_target:
+                # Mark as moving so the next click knows to stop. Not when the blind
+                # already reports fully open: it will not move, nothing would confirm
+                # "opening", and a following close would be mistaken for a stop.
+                self._optimistic_is_moving = True
+                self._optimistic_direction = "opening"
             self._set_optimistic_timestamp()
             self.async_write_ha_state()
             try:
@@ -298,13 +305,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.open_all_blinds()
                 else:
                     await self._api.open_blind(self._instance_id)
-            except EvonApiError:
-                self._optimistic_position = None
-                self._optimistic_is_moving = None
-                self._optimistic_direction = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_close_cover(self, **kwargs: Any) -> None:
@@ -330,9 +333,11 @@ class EvonCover(EvonEntity, CoverEntity):
             # (position/tilt optimistic flags are gone — nothing to "protect").
             # Same as async_stop_cover (Fix #3): this toggle-stop is functionally
             # a stop, so leaving a stale timestamp would keep quiesce suppressing
-            # updates for state that no longer exists, and a wall-switch-initiated
-            # move stopped this way would set is_moving=False with no timestamp at
-            # all — the 30s backstop could never clear it.
+            # updates for state that no longer exists. The remaining optimistic
+            # is_moving=False (no direction) has no timestamp, so the 30 s backstop
+            # does not cover it; it is inert for the UI (is_opening/is_closing need
+            # a direction) and is cleared by the next update reporting the blind
+            # stopped.
             self._optimistic_state_set_at = None
             self.async_write_ha_state()
 
@@ -341,11 +346,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.close_all_blinds()
                 else:
                     await self._api.close_blind(self._instance_id)
-            except EvonApiError:
-                self._optimistic_is_moving = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
 
             # Small delay then update state again to ensure UI reflects stopped state
             await asyncio.sleep(COVER_STOP_DELAY)
@@ -358,10 +361,12 @@ class EvonCover(EvonEntity, CoverEntity):
                 self._schedule_post_command_recheck(recheck_snapshot)
         else:
             # Blind is stopped - this will start closing
-            self._optimistic_position = 0
-            self._optimistic_is_moving = True  # Mark as moving so next click knows to stop
-            self._optimistic_direction = "closing"
             device_reported_target = self._device_reports_blind_target(data, position=100)
+            self._optimistic_position = 0
+            if not device_reported_target:
+                # See async_open_cover: no phantom "closing" at the end stop.
+                self._optimistic_is_moving = True
+                self._optimistic_direction = "closing"
             self._set_optimistic_timestamp()
             self.async_write_ha_state()
             try:
@@ -369,13 +374,9 @@ class EvonCover(EvonEntity, CoverEntity):
                     await self._api.close_all_blinds()
                 else:
                     await self._api.close_blind(self._instance_id)
-            except EvonApiError:
-                self._optimistic_position = None
-                self._optimistic_is_moving = None
-                self._optimistic_direction = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
@@ -401,11 +402,9 @@ class EvonCover(EvonEntity, CoverEntity):
                 await self._api.stop_all_blinds()
             else:
                 await self._api.stop_blind(self._instance_id)
-        except EvonApiError:
-            self._optimistic_is_moving = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
-            raise
+        except EvonApiError as err:
+            self._rollback_optimistic_state()
+            raise self._command_error(err) from err
 
         # Small delay then update state again to ensure UI reflects stopped state
         # This helps when multiple blinds are stopped via group action
@@ -439,11 +438,9 @@ class EvonCover(EvonEntity, CoverEntity):
             evon_position = 100 - ha_position
             try:
                 await self._api.set_blind_position(self._instance_id, evon_position)
-            except EvonApiError:
-                self._optimistic_position = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_open_cover_tilt(self, **kwargs: Any) -> None:
@@ -466,11 +463,9 @@ class EvonCover(EvonEntity, CoverEntity):
 
         try:
             await self._api.set_blind_tilt(self._instance_id, 0)
-        except EvonApiError:
-            self._optimistic_tilt = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
-            raise
+        except EvonApiError as err:
+            self._rollback_optimistic_state()
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_close_cover_tilt(self, **kwargs: Any) -> None:
@@ -493,11 +488,9 @@ class EvonCover(EvonEntity, CoverEntity):
 
         try:
             await self._api.set_blind_tilt(self._instance_id, 100)
-        except EvonApiError:
-            self._optimistic_tilt = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
-            raise
+        except EvonApiError as err:
+            self._rollback_optimistic_state()
+            raise self._command_error(err) from err
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_set_cover_tilt_position(self, **kwargs: Any) -> None:
@@ -528,11 +521,9 @@ class EvonCover(EvonEntity, CoverEntity):
             evon_angle = 100 - ha_tilt
             try:
                 await self._api.set_blind_tilt(self._instance_id, evon_angle)
-            except EvonApiError:
-                self._optimistic_tilt = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
             self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     def _device_reports_blind_target(
@@ -562,8 +553,10 @@ class EvonCover(EvonEntity, CoverEntity):
 
         data = self._get_data()
         if data:
-            # Always update API caches for WebSocket control, even during quiesce
-            evon_position = data.get("position", 0)
+            # Always update API caches for WebSocket control, even during quiesce.
+            # An unknown position (None) clears the cache, so a tilt command falls
+            # back to HTTP instead of sending a stale position with MoveToPosition.
+            evon_position = data.get("position")
             evon_angle = data.get("angle", 0)
             self._api.update_blind_position(self._instance_id, evon_position)
             self._api.update_blind_angle(self._instance_id, evon_angle)
@@ -575,9 +568,12 @@ class EvonCover(EvonEntity, CoverEntity):
 
             if self._optimistic_position is not None:
                 # Convert Evon position to HA position for comparison
-                actual_position = 100 - data.get("position", 0)
-                # Allow small tolerance for rounding
-                if abs(actual_position - self._optimistic_position) <= OPTIMISTIC_STATE_TOLERANCE:
+                evon_reported = data.get("position")
+                # Allow small tolerance for rounding; an unknown position confirms nothing
+                if (
+                    evon_reported is not None
+                    and abs(100 - evon_reported - self._optimistic_position) <= OPTIMISTIC_STATE_TOLERANCE
+                ):
                     self._optimistic_position = None
                 else:
                     all_cleared = False

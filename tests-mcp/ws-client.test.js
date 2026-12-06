@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 
 const WS_CLIENT_URL = new URL("../dist/ws-client.js", import.meta.url);
 
+// dist/config.js reads the env once, at first import; getWsClient() needs a host.
+process.env.EVON_HOST = "http://localhost:9999";
+
 async function importFresh(url) {
   const href = url.href + `?v=${Date.now()}-${Math.random()}`;
   return import(href);
@@ -200,4 +203,205 @@ test("T-L8: setLightBrightness uses CallMethod BrightnessSetScaled [level, 0] an
   await client.setLightBrightness("SC1_M01.Light1", -5);
   assert.deepEqual(calls.map((c) => c.method), ["BrightnessSetScaled", "BrightnessSetScaled", "BrightnessSetScaled"]);
   assert.deepEqual(calls.map((c) => c.params), [[75, 0], [100, 0], [0, 0]]);
+});
+
+// ---------------------------------------------------------------------------
+// Wire protocol and pending-request lifecycle against a real loopback WebSocket
+// server (the ws package's WebSocketServer); the HTTP login is stubbed.
+// ---------------------------------------------------------------------------
+
+const { WebSocketServer } = await import("ws");
+const { once } = await import("node:events");
+
+const USER_DATA = { ID: "u1", Name: "User", ClassName: "System.User", Authorization: [] };
+
+function sendConnected(sock) {
+  sock.send(JSON.stringify(["Connected", {}, { _userData: USER_DATA }]));
+}
+
+function reply(sock, request, result = null) {
+  sock.send(JSON.stringify(["Callback", { sequenceId: request.sequenceId, methodName: request.methodName, args: [result] }]));
+}
+
+async function startWsServer(t, onConnection) {
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await once(wss, "listening");
+  const sockets = [];
+  wss.on("connection", (sock) => {
+    sockets.push(sock);
+    onConnection(sock, sockets.length - 1);
+  });
+  t.after(() => {
+    for (const s of sockets) s.terminate();
+    wss.close();
+  });
+  return { host: `http://127.0.0.1:${wss.address().port}`, sockets };
+}
+
+async function wsClientFor(t, host) {
+  const { EvonWsClient } = await importFresh(WS_CLIENT_URL);
+  const client = new EvonWsClient(host);
+  client["login"] = async () => "tok";
+  t.after(() => client.disconnect());
+  return client;
+}
+
+function within(ms, promise, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${label}: not settled within ${ms}ms`)), ms).unref()),
+  ]);
+}
+
+test("WS: CallMethod is sent as instance.Method inside a CallWithReturn envelope and resolved by its Callback", async (t) => {
+  const received = [];
+  const { host } = await startWsServer(t, (sock) => {
+    sendConnected(sock);
+    sock.on("message", (data) => {
+      const msg = JSON.parse(data.toString());
+      received.push(msg);
+      reply(sock, msg.request, "done");
+    });
+  });
+  const client = await wsClientFor(t, host);
+  await client.callMethod("SC1_M09.Blind2", "MoveToPosition", [30, 50]);
+  assert.deepEqual(received, [
+    {
+      methodName: "CallWithReturn",
+      request: { args: ["SC1_M09.Blind2.MoveToPosition", [30, 50]], methodName: "CallMethod", sequenceId: 1 },
+    },
+  ]);
+  assert.equal(client["pendingRequests"].size, 0);
+});
+
+test("WS: connect() resolves on the Connected frame, not on an earlier message (MCP-15)", async (t) => {
+  const { host } = await startWsServer(t, (sock) => {
+    // An event before the handshake frame must not count as "connected".
+    sock.send(JSON.stringify(["Event", { methodName: "ValuesChanged", args: [{ table: {} }] }]));
+    setTimeout(() => sendConnected(sock), 100);
+  });
+  const client = await wsClientFor(t, host);
+  await within(3000, client.connect(), "connect");
+  assert.deepEqual(client.getUserData(), USER_DATA, "Connected frame was processed before connect() resolved");
+});
+
+test("WS: a close before the Connected frame rejects connect() right away (MCP-15)", async (t) => {
+  const { host } = await startWsServer(t, (sock) => sock.close());
+  const client = await wsClientFor(t, host);
+  await within(3000, assert.rejects(client.connect(), /closed/i), "connect");
+});
+
+test("WS: a socket close rejects every pending request", async (t) => {
+  const { host } = await startWsServer(t, (sock) => {
+    sendConnected(sock);
+    sock.on("message", () => setTimeout(() => sock.close(), 20));
+  });
+  const client = await wsClientFor(t, host);
+  await client.connect();
+  await within(3000, assert.rejects(client.callMethod("SC1_M01.Light1", "SwitchOn"), /closed/i), "pending call");
+  assert.equal(client["pendingRequests"].size, 0);
+});
+
+test("WS: a request without a Callback times out and is removed from the pending map", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { EvonWsClient } = await importFresh(WS_CLIENT_URL);
+  const { API_TIMEOUT_MS } = await import(CONSTANTS_URL.href);
+  const client = new EvonWsClient("http://localhost:9999");
+  const sent = [];
+  client["ws"] = { readyState: 1, send: (m) => sent.push(JSON.parse(m)) };
+  client["connected"] = true;
+  const pending = client["callWithReturn"]("CallMethod", ["X.Open", []]);
+  assert.equal(client["pendingRequests"].size, 1);
+  t.mock.timers.tick(API_TIMEOUT_MS);
+  await assert.rejects(pending, /WebSocket call timeout: CallMethod/);
+  assert.equal(client["pendingRequests"].size, 0);
+  assert.equal(sent[0].request.sequenceId, 1);
+});
+
+test("WS: events of a replaced socket do not touch the new socket's state (MCP-14)", async (t) => {
+  let releaseSecond;
+  const secondAnswered = new Promise((r) => { releaseSecond = r; });
+  const { host, sockets } = await startWsServer(t, (sock, index) => {
+    sendConnected(sock);
+    sock.on("message", (data) => {
+      const msg = JSON.parse(data.toString());
+      if (index === 0) {
+        reply(sock, msg.request);
+      } else {
+        // Hold the reply until the test releases it.
+        secondAnswered.then(() => reply(sock, msg.request, "second"));
+      }
+    });
+  });
+  const client = await wsClientFor(t, host);
+  await client.connect();
+  const first = client["ws"];
+
+  // Force a reconnect (e.g. after a heartbeat failure) while socket A is still open.
+  client["connected"] = false;
+  await client.connect();
+  assert.notEqual(client["ws"], first, "a new socket was created");
+  const call = client["call"]("CallMethod", ["SC1_M01.Light1.SwitchOn", []]);
+
+  // The old socket now closes (late closing handshake) and sends a stray Callback
+  // with the same sequence id as the new request.
+  const strayCallback = JSON.stringify(["Callback", { sequenceId: 1, methodName: "CallMethod", args: ["stale"] }]);
+  first.emit("message", Buffer.from(strayCallback));
+  sockets[0].terminate();
+  await new Promise((r) => setTimeout(r, 100));
+
+  assert.equal(client.isConnected(), true, "old socket's close must not mark the client disconnected");
+  assert.equal(client["pendingRequests"].size, 1, "the new socket's pending request survives");
+  releaseSecond();
+  assert.equal(await within(3000, call, "new request"), "second");
+});
+
+// ---------------------------------------------------------------------------
+// Convenience wrappers
+// ---------------------------------------------------------------------------
+
+async function singletonWithStubs({ values = {} } = {}) {
+  const mod = await importFresh(WS_CLIENT_URL);
+  const client = mod.getWsClient();
+  const calls = [];
+  client.connect = async () => {};
+  client.callMethod = async (instanceId, method, params = []) => { calls.push({ instanceId, method, params }); };
+  client.getPropertyValues = async (subs) => {
+    const out = {};
+    for (const s of subs) if (values[s.Instanceid]) out[s.Instanceid] = values[s.Instanceid];
+    return out;
+  };
+  return { mod, calls };
+}
+
+test("wsControlBlind keeps the current tilt when only a position is given (MCP-16)", async () => {
+  const { mod, calls } = await singletonWithStubs({ values: { B1: { Position: 70, Angle: 40 } } });
+  await mod.wsControlBlind("B1", { position: 30 });
+  await mod.wsControlBlind("B1", { angle: 10 });
+  await mod.wsControlBlind("B1", { position: 5, angle: 60 });
+  assert.deepEqual(calls.map((c) => [c.method, c.params]), [
+    ["MoveToPosition", [40, 30]],
+    ["MoveToPosition", [10, 70]],
+    ["MoveToPosition", [60, 5]],
+  ]);
+});
+
+test("wsControlBlind refuses to guess when the current value cannot be read (MCP-16)", async () => {
+  const { mod, calls } = await singletonWithStubs({ values: {} });
+  await assert.rejects(mod.wsControlBlind("B1", { position: 30 }), /current angle/i);
+  assert.deepEqual(calls, []);
+});
+
+test("wsControlBathroomRadiator off toggles only a radiator that is on", async () => {
+  let { mod, calls } = await singletonWithStubs({ values: { R1: { Output: false } } });
+  await mod.wsControlBathroomRadiator("R1", { on: false });
+  assert.deepEqual(calls, [], "Switch on a radiator that is off would turn it on");
+
+  ({ mod, calls } = await singletonWithStubs({ values: { R1: { Output: true } } }));
+  await mod.wsControlBathroomRadiator("R1", { on: false });
+  assert.deepEqual(calls.map((c) => c.method), ["Switch"]);
+
+  ({ mod, calls } = await singletonWithStubs({ values: { R1: { Output: true } } }));
+  await mod.wsControlBathroomRadiator("R1", { on: true });
+  assert.deepEqual(calls.map((c) => c.method), ["SwitchOneTime"]);
 });

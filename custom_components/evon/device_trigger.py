@@ -155,6 +155,10 @@ async def async_attach_trigger(
     else:
         return lambda: None
 
+    # The event trigger expects its validated form (event_type as a list of
+    # templates). Passed raw, the event_type string was iterated character by
+    # character, so the trigger listened to "e", "v", ... and never fired.
+    event_config = event_trigger.TRIGGER_SCHEMA(event_config)
     return await event_trigger.async_attach_trigger(hass, event_config, action, trigger_info, platform_type="device")
 
 

@@ -45,7 +45,7 @@ jobs:
 
       - name: Run mypy
         run: mypy custom_components/evon/ --ignore-missing-imports
-        continue-on-error: true  # ~100 errors remain under mypy 2.x (100 at v1.23.0); tracked in docs/CODE_ANALYSIS_BACKLOG.md
+        continue-on-error: true  # ~120 errors remain under mypy 2.x (120 at the 1.25.0 review); tracked in docs/CODE_ANALYSIS_BACKLOG.md
 
   lint-typescript:
     name: Lint TypeScript (Node ${{ matrix.node-version }})
@@ -97,7 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # home-assistant/actions publishes no releases — pin master by SHA
-      - uses: home-assistant/actions/hassfest@a7c616ce81ccda50150bf1595786c71b1883fabb # master 2026-08-03
+      - uses: home-assistant/actions/hassfest@86d4564712fa02543c808e3a693dd04f9d3f8361 # master 2026-11-05
 
   test:
     name: Test (Python ${{ matrix.python-version }}, ${{ matrix.os }})

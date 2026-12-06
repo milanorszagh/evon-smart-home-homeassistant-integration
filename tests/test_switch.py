@@ -226,170 +226,56 @@ async def test_bathroom_radiator_api_error_resets_state(hass, mock_config_entry_
 # =============================================================================
 
 
-class TestSwitchPostCommandRecheck:
-    """Test that EvonSwitch commands schedule a deferred recheck instead of immediate refresh.
+def _make_evon_switch(*, is_on=False):
+    """EvonSwitch is not instantiated in production (process_switches returns []);
+    the tests using it pin the shared optimistic/recheck mechanics of a plain
+    on/off switch for a future relay class."""
+    from unittest.mock import MagicMock
 
-    These tests directly instantiate EvonSwitch because process_switches() returns []
-    (no real Evon switch class exists yet) so no switch entities appear in the HA
-    integration setup.  Direct instantiation lets us test the entity logic without
-    needing the full HA service layer.
-    """
+    from custom_components.evon.switch import EvonSwitch
 
-    @pytest.fixture
-    def switch_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Create an EvonSwitch with a wired-up mock coordinator."""
-        from unittest.mock import MagicMock
-
-        from custom_components.evon.switch import EvonSwitch
-
-        coordinator = MagicMock()
-        coordinator.async_request_refresh = AsyncMock()
-        coordinator.data = {"switches": [{"id": "switch_1", "name": "Test Switch", "is_on": False}]}
-        coordinator.get_entity_data = MagicMock(return_value={"id": "switch_1", "name": "Test Switch", "is_on": False})
-
-        entry = mock_config_entry_v2
-        api = mock_evon_api_class
-
-        switch = EvonSwitch(coordinator, "switch_1", "Test Switch", "Living Room", entry, api)
-        switch.hass = hass
-        switch.entity_id = "switch.test_switch"
-        # Bypass state writing: entity is not registered in the state machine
-        switch.async_write_ha_state = MagicMock()
-        return switch
-
-    @pytest.mark.asyncio
-    async def test_turn_on_schedules_recheck_not_immediate_refresh(self, switch_entity, mock_evon_api_class):
-        """turn_on schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        switch = switch_entity
-        switch.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await switch.async_turn_on()
-
-        # No immediate refresh
-        switch.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_turn_off_schedules_recheck_not_immediate_refresh(self, switch_entity, mock_evon_api_class):
-        """turn_off schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        switch = switch_entity
-        switch.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await switch.async_turn_off()
-
-        # No immediate refresh
-        switch.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = True
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.get_entity_data = MagicMock(return_value={"id": "switch_1", "name": "Test", "is_on": is_on})
+    api = MagicMock()
+    api.turn_on_switch = AsyncMock()
+    api.turn_off_switch = AsyncMock()
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    switch = EvonSwitch(coordinator, "switch_1", "Test", "", entry, api)
+    switch.hass = MagicMock()
+    switch.entity_id = "switch.test"
+    switch.async_write_ha_state = MagicMock()
+    return switch
 
 
-# =============================================================================
-# Post-Command Recheck Tests (EvonBathroomRadiatorSwitch)
-# =============================================================================
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("factory", "method"),
+    [
+        (lambda: _make_evon_switch(is_on=False), "async_turn_on"),
+        (lambda: _make_evon_switch(is_on=True), "async_turn_off"),
+        (lambda: _make_radiator(is_on=False), "async_turn_on"),
+        # the radiator must report on, otherwise turn_off sends no toggle
+        (lambda: _make_radiator(is_on=True, time_remaining=25.0), "async_turn_off"),
+    ],
+    ids=["switch-on", "switch-off", "radiator-on", "radiator-off"],
+)
+async def test_command_schedules_single_recheck(factory, method):
+    """Commands arm exactly one deferred recheck, no immediate refresh (TQ-CTRL-9)."""
+    from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
 
+    entity = factory()
+    with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+        await getattr(entity, method)()
 
-class TestRadiatorPostCommandRecheck:
-    """Test that EvonBathroomRadiatorSwitch commands schedule a deferred recheck.
-
-    These tests directly instantiate EvonBathroomRadiatorSwitch to verify that
-    both turn_on and turn_off call _schedule_post_command_recheck (via
-    async_call_later) instead of triggering an immediate coordinator refresh.
-    """
-
-    @pytest.fixture
-    def radiator_entity(self, hass, mock_config_entry_v2, mock_evon_api_class):
-        """Create an EvonBathroomRadiatorSwitch with a wired-up mock coordinator."""
-        from unittest.mock import MagicMock
-
-        from custom_components.evon.switch import EvonBathroomRadiatorSwitch
-
-        coordinator = MagicMock()
-        coordinator.async_request_refresh = AsyncMock()
-        coordinator.data = {
-            "bathroom_radiators": [
-                {
-                    "id": "radiator_1",
-                    "name": "Test Radiator",
-                    "is_on": False,
-                    "duration_mins": 30,
-                    "time_remaining": -1,
-                }
-            ]
-        }
-        coordinator.get_entity_data = MagicMock(
-            return_value={
-                "id": "radiator_1",
-                "name": "Test Radiator",
-                "is_on": False,
-                "duration_mins": 30,
-                "time_remaining": -1,
-            }
-        )
-
-        entry = mock_config_entry_v2
-        api = mock_evon_api_class
-
-        radiator = EvonBathroomRadiatorSwitch(coordinator, "radiator_1", "Test Radiator", "Bathroom", entry, api)
-        radiator.hass = hass
-        radiator.entity_id = "switch.test_radiator"
-        # Bypass state writing: entity is not registered in the state machine
-        radiator.async_write_ha_state = MagicMock()
-        return radiator
-
-    @pytest.mark.asyncio
-    async def test_turn_on_schedules_recheck(self, radiator_entity, mock_evon_api_class):
-        """turn_on schedules a recheck; does not fire immediate HTTP poll."""
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        radiator = radiator_entity
-        radiator.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await radiator.async_turn_on()
-
-        # No immediate refresh
-        radiator.coordinator.async_request_refresh.assert_not_called()
-        # One recheck scheduled with the correct quiesce delay
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
-
-    @pytest.mark.asyncio
-    async def test_turn_off_schedules_single_recheck(self, radiator_entity, mock_evon_api_class):
-        """turn_off schedules exactly one recheck (not an immediate refresh + 3s verify)."""
-        from unittest.mock import MagicMock
-
-        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
-
-        # Radiator must be on so turn_off doesn't exit early
-        radiator = radiator_entity
-        radiator.coordinator.get_entity_data = MagicMock(
-            return_value={
-                "id": "radiator_1",
-                "name": "Test Radiator",
-                "is_on": True,
-                "duration_mins": 30,
-                "time_remaining": 25.0,
-            }
-        )
-        radiator.coordinator.async_request_refresh = AsyncMock()
-
-        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
-            await radiator.async_turn_off()
-
-        # No immediate refresh
-        radiator.coordinator.async_request_refresh.assert_not_called()
-        # Exactly one recheck scheduled (old code also had 3s verify = two calls total)
-        mock_schedule.assert_called_once()
-        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+    entity.coordinator.async_request_refresh.assert_not_called()
+    mock_schedule.assert_called_once()
+    assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+    assert mock_schedule.call_args[0][2] == entity._do_post_command_recheck
 
 
 # =============================================================================
@@ -398,7 +284,11 @@ class TestRadiatorPostCommandRecheck:
 
 
 class TestSwitchQuiesceComparisonClear:
-    """Pin Fix #1 behavior on EvonSwitch: comparison-clear runs even during quiesce."""
+    """Pin Fix #1 behavior on EvonSwitch: comparison-clear runs even during quiesce.
+
+    Base-mechanics test: EvonSwitch is not instantiated in production (see
+    _make_evon_switch); TestRadiatorQuiesceComparisonClear covers the real switch.
+    """
 
     def _make_switch(self, hass, mock_config_entry_v2, mock_evon_api_class, *, is_on_in_data):
         from unittest.mock import MagicMock
@@ -407,6 +297,8 @@ class TestSwitchQuiesceComparisonClear:
 
         coordinator = MagicMock()
         coordinator.last_update_success = True
+        coordinator.ws_connected = True
+        coordinator.get_ws_update_timestamp = MagicMock(return_value=None)
         coordinator.get_entity_data = MagicMock(return_value={"id": "switch_1", "name": "Test", "is_on": is_on_in_data})
         switch = EvonSwitch(coordinator, "switch_1", "Test", "Living Room", mock_config_entry_v2, mock_evon_api_class)
         switch.hass = hass
@@ -517,7 +409,7 @@ class TestRadiatorQuiesceComparisonClear:
 
 
 class TestSwitchWillRemoveFromHass:
-    """Pin lifecycle: removing an entity cancels its pending recheck timer."""
+    """Pin lifecycle: removing an entity cancels its pending recheck timer (base mechanics)."""
 
     @pytest.mark.asyncio
     async def test_remove_cancels_pending_recheck(self, hass, mock_config_entry_v2, mock_evon_api_class):
@@ -559,6 +451,7 @@ class TestWsConfirmationDuringCommand:
         from custom_components.evon.switch import EvonSwitch
 
         coordinator = MagicMock()
+        coordinator.ws_connected = True
         coordinator.async_request_refresh = AsyncMock()
         coordinator.data = {"switches": [{"id": "switch_1", "name": "Test Switch", "is_on": False}]}
         coordinator.get_entity_data = MagicMock(return_value={"id": "switch_1", "name": "Test Switch", "is_on": False})
@@ -609,3 +502,258 @@ class TestWsConfirmationDuringCommand:
 
         mock_schedule.assert_called_once()
         assert switch._recheck_cancel is not None
+
+
+# =============================================================================
+# Unit-style helpers (real EvonBathroomRadiatorSwitch, MagicMock coordinator)
+# =============================================================================
+
+
+def _make_radiator(*, is_on, time_remaining=-1, ws_connected=True, ws_timestamp=None):
+    """Create a radiator backed by a MagicMock coordinator (fresh data dict)."""
+    from unittest.mock import MagicMock
+
+    from custom_components.evon.switch import EvonBathroomRadiatorSwitch
+
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.ws_connected = ws_connected
+    coordinator.get_ws_update_timestamp = MagicMock(return_value=ws_timestamp)
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.get_entity_data = MagicMock(
+        return_value={"id": "radiator_1", "is_on": is_on, "duration_mins": 30, "time_remaining": time_remaining}
+    )
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    api = MagicMock()
+    api.turn_on_bathroom_radiator = AsyncMock()
+    api.turn_off_bathroom_radiator = AsyncMock()
+    radiator = EvonBathroomRadiatorSwitch(coordinator, "radiator_1", "Radiator", "", entry, api)
+    radiator.hass = MagicMock()
+    radiator.entity_id = "switch.radiator"
+    radiator.async_write_ha_state = MagicMock()
+    return radiator
+
+
+class TestRadiatorTurnOffWhileTurnOnPending:
+    """turn_off right after an unconfirmed turn_on (CTRL-3).
+
+    The radiator only has a toggle, so turn_off must never toggle while the device
+    reports it off — but silently dropping the request leaves a 30 min heater
+    running while the user believes they switched it off.
+    """
+
+    @pytest.mark.asyncio
+    async def test_turn_off_while_on_unconfirmed_raises_and_sends_nothing(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        radiator = _make_radiator(is_on=False)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_on()
+            with pytest.raises(HomeAssistantError) as exc_info:
+                await radiator.async_turn_off()
+        assert exc_info.value.translation_key == "radiator_turn_on_unconfirmed"
+        assert set(exc_info.value.translation_placeholders) == {"name"}
+
+        radiator._api.turn_off_bathroom_radiator.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_turn_off_after_device_reports_on_toggles(self):
+        """Device reports on (time_remaining not yet reported keeps optimistic on):
+        the toggle is safe and is sent."""
+        radiator = _make_radiator(is_on=False)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_on()
+            radiator.coordinator.get_entity_data.return_value = {
+                "id": "radiator_1",
+                "is_on": True,
+                "duration_mins": 30,
+                "time_remaining": -1,
+            }
+            radiator._handle_coordinator_update()
+            assert radiator._optimistic_is_on is True  # still waiting for time_remaining
+            await radiator.async_turn_off()
+
+        radiator._api.turn_off_bathroom_radiator.assert_awaited_once_with("radiator_1")
+        assert radiator.is_on is False
+
+    @pytest.mark.asyncio
+    async def test_expired_double_tap_guard_allows_retry(self):
+        """A stale optimistic off (lost toggle, no state write since) must not block
+        a retry beyond the 30 s backstop."""
+        from custom_components.evon.const import OPTIMISTIC_STATE_TIMEOUT
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_off()
+            radiator._optimistic_state_set_at -= OPTIMISTIC_STATE_TIMEOUT + 1
+            await radiator.async_turn_off()
+
+        assert radiator._api.turn_off_bathroom_radiator.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_fresh_double_tap_guard_still_blocks(self):
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        with patch("custom_components.evon.base_entity.async_call_later"):
+            await radiator.async_turn_off()
+            await radiator.async_turn_off()
+
+        radiator._api.turn_off_bathroom_radiator.assert_awaited_once()
+
+
+class TestRadiatorWsConfirmationDuringCommand:
+    """The radiator's WS confirmation can land while the command is in flight (TQ-CTRL-11)."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("is_on", "method", "api_method"),
+        [(False, "async_turn_on", "turn_on_bathroom_radiator"), (True, "async_turn_off", "turn_off_bathroom_radiator")],
+    )
+    async def test_ws_confirmation_during_command_skips_recheck(self, is_on, method, api_method):
+        radiator = _make_radiator(is_on=is_on, time_remaining=25.0 if is_on else -1)
+
+        async def _confirm_via_ws(_instance_id):
+            radiator.coordinator.get_ws_update_timestamp.return_value = 123.45
+
+        getattr(radiator._api, api_method).side_effect = _confirm_via_ws
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await getattr(radiator, method)()
+
+        mock_schedule.assert_not_called()
+        assert radiator._recheck_cancel is None
+
+    @pytest.mark.asyncio
+    async def test_no_ws_confirmation_arms_recheck(self):
+        radiator = _make_radiator(is_on=False)
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await radiator.async_turn_on()
+
+        mock_schedule.assert_called_once()
+
+
+def _make_recording_switch(*, options, camera):
+    from unittest.mock import MagicMock
+
+    from custom_components.evon.const import DOMAIN
+    from custom_components.evon.switch import EvonCameraRecordingSwitch
+
+    entry = MagicMock()
+    entry.entry_id = "test_entry"
+    entry.options = options
+    switch = EvonCameraRecordingSwitch(MagicMock(), "intercom_1.Cam", "Cam", "", entry)
+    cameras = {"intercom_1.Cam": camera} if camera is not None else {}
+    switch.hass = MagicMock()
+    switch.hass.data = {DOMAIN: {"test_entry": {"cameras": cameras}}}
+    switch.entity_id = "switch.cam_recording"
+    switch.async_write_ha_state = MagicMock()
+    return switch
+
+
+def _camera_mock():
+    from unittest.mock import MagicMock
+
+    camera = MagicMock()
+    camera.async_start_recording = AsyncMock()
+    camera.async_stop_recording = AsyncMock()
+    return camera
+
+
+class TestCameraRecordingSwitch:
+    """The recording switch drives the linked camera entity."""
+
+    @pytest.mark.asyncio
+    async def test_turn_on_uses_configured_max_duration(self):
+        from custom_components.evon.const import CONF_MAX_RECORDING_DURATION
+
+        camera = _camera_mock()
+        switch = _make_recording_switch(options={CONF_MAX_RECORDING_DURATION: 120}, camera=camera)
+
+        await switch.async_turn_on()
+
+        camera.async_start_recording.assert_awaited_once_with(duration=120)
+        switch.async_write_ha_state.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_turn_on_defaults_duration_when_option_missing(self):
+        from custom_components.evon.const import DEFAULT_MAX_RECORDING_DURATION
+
+        camera = _camera_mock()
+        switch = _make_recording_switch(options={}, camera=camera)
+
+        await switch.async_turn_on()
+
+        camera.async_start_recording.assert_awaited_once_with(duration=DEFAULT_MAX_RECORDING_DURATION)
+
+    @pytest.mark.asyncio
+    async def test_turn_off_stops_recording(self):
+        camera = _camera_mock()
+        switch = _make_recording_switch(options={}, camera=camera)
+
+        await switch.async_turn_off()
+
+        camera.async_stop_recording.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method", ["async_turn_on", "async_turn_off"])
+    async def test_missing_camera_entity_raises(self, method):
+        from homeassistant.exceptions import HomeAssistantError
+
+        switch = _make_recording_switch(options={}, camera=None)
+
+        with pytest.raises(HomeAssistantError) as exc_info:
+            await getattr(switch, method)()
+        assert exc_info.value.translation_key == "camera_not_found"
+        assert set(exc_info.value.translation_placeholders) == {"entity_id"}
+
+
+class TestRadiatorTurnOffErrorRechecks:
+    """A failed radiator toggle may still have run on the controller.
+
+    With NET-6 the API raises EvonApiError when the WS frame was sent but not
+    confirmed (instead of re-sending the toggle over HTTP). The rollback then shows
+    the last reported state ("on"), so the real state must be re-read.
+    """
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_rolls_back_and_schedules_recheck(self):
+        from custom_components.evon.api import EvonApiError
+        from custom_components.evon.const import POST_COMMAND_QUIESCE_PERIOD
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+        radiator._api.turn_off_bathroom_radiator.side_effect = EvonApiError("not confirmed")
+
+        with (
+            patch("custom_components.evon.base_entity.async_call_later") as mock_schedule,
+            pytest.raises(EvonApiError),
+        ):
+            await radiator.async_turn_off()
+
+        assert radiator._optimistic_is_on is None
+        assert radiator._optimistic_state_set_at is None
+        assert radiator.is_on is True
+        mock_schedule.assert_called_once()
+        assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == radiator._do_post_command_recheck
+
+    @pytest.mark.asyncio
+    async def test_failed_turn_off_after_ws_event_skips_recheck(self):
+        """A WS event during the failed command already re-read the state."""
+        from custom_components.evon.api import EvonApiError
+
+        radiator = _make_radiator(is_on=True, time_remaining=20)
+
+        async def _ws_event_then_fail(_instance_id):
+            radiator.coordinator.get_ws_update_timestamp.return_value = 99.0
+            raise EvonApiError("not confirmed")
+
+        radiator._api.turn_off_bathroom_radiator.side_effect = _ws_event_then_fail
+
+        with (
+            patch("custom_components.evon.base_entity.async_call_later") as mock_schedule,
+            pytest.raises(EvonApiError),
+        ):
+            await radiator.async_turn_off()
+
+        mock_schedule.assert_not_called()

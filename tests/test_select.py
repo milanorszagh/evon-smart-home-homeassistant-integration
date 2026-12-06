@@ -46,27 +46,23 @@ async def test_home_state_select_option(hass, mock_config_entry_v2, mock_evon_ap
 
 
 @pytest.mark.asyncio
-async def test_home_state_select_legacy_evon_id_via_service(hass, mock_config_entry_v2, mock_evon_api_class, caplog):
-    """Pre-v1.23 option values (raw Evon IDs) still work through select.select_option, with a warning.
+async def test_home_state_select_rejects_raw_evon_id(hass, mock_config_entry_v2, mock_evon_api_class):
+    """The raw Evon IDs (options before v1.23.0) are no longer accepted since v1.25.0."""
+    from homeassistant.exceptions import ServiceValidationError
 
-    HA validates the option against `options` in `async_handle_select_option` BEFORE
-    calling `async_select_option`, so the compatibility shim must live in the service
-    handler — this test goes through the real service to prove it is reachable.
-    """
     mock_config_entry_v2.add_to_hass(hass)
     await hass.config_entries.async_setup(mock_config_entry_v2.entry_id)
     await hass.async_block_till_done()
 
-    await hass.services.async_call(
-        "select",
-        "select_option",
-        {"entity_id": "select.evon_home_state_home_state", "option": "HomeStateNight"},
-        blocking=True,
-    )
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "select",
+            "select_option",
+            {"entity_id": "select.evon_home_state_home_state", "option": "HomeStateNight"},
+            blocking=True,
+        )
 
-    mock_evon_api_class.activate_home_state.assert_called_once_with("HomeStateNight")
-    assert hass.states.get("select.evon_home_state_home_state").state == "night"
-    assert "HomeStateNight" in caplog.text and "deprecated" in caplog.text.lower()
+    mock_evon_api_class.activate_home_state.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -200,6 +196,7 @@ class TestSelectPostCommandRecheck:
 
         coordinator = MagicMock()
         coordinator.async_request_refresh = AsyncMock()
+        coordinator.ws_connected = True
         coordinator.get_home_states = MagicMock(
             return_value=[
                 {"id": "HomeStateAtHome"},
@@ -226,6 +223,7 @@ class TestSelectPostCommandRecheck:
 
         coordinator = MagicMock()
         coordinator.async_request_refresh = AsyncMock()
+        coordinator.ws_connected = True
         coordinator.get_season_mode = MagicMock(return_value=False)
 
         entry = mock_config_entry_v2
@@ -253,6 +251,7 @@ class TestSelectPostCommandRecheck:
         # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == entity._do_post_command_recheck
 
     @pytest.mark.asyncio
     async def test_season_mode_select_schedules_recheck(self, season_mode_entity, mock_evon_api_class):
@@ -270,3 +269,64 @@ class TestSelectPostCommandRecheck:
         # One recheck scheduled with the correct quiesce delay
         mock_schedule.assert_called_once()
         assert mock_schedule.call_args[0][1] == POST_COMMAND_QUIESCE_PERIOD
+        assert mock_schedule.call_args[0][2] == entity._do_post_command_recheck
+
+    @pytest.mark.asyncio
+    async def test_home_state_failed_command_shows_device_state(self, home_state_entity):
+        """A failed Activate drops the optimistic option (CTRL-2)."""
+        from custom_components.evon.api import EvonApiError
+
+        entity = home_state_entity
+        entity._api.activate_home_state = AsyncMock(side_effect=EvonApiError("boom"))
+
+        with pytest.raises(EvonApiError):
+            await entity.async_select_option("night")
+
+        assert entity._optimistic_option is None
+        assert entity._optimistic_state_set_at is None
+        assert entity.current_option == "at_home"
+
+    @pytest.mark.asyncio
+    async def test_season_mode_failed_command_shows_device_state(self, season_mode_entity):
+        """A failed IsCool write drops the optimistic option (CTRL-2)."""
+        from custom_components.evon.api import EvonApiError
+
+        entity = season_mode_entity
+        entity._api.set_season_mode = AsyncMock(side_effect=EvonApiError("boom"))
+
+        with pytest.raises(EvonApiError):
+            await entity.async_select_option("cooling")
+
+        assert entity._optimistic_option is None
+        assert entity._optimistic_state_set_at is None
+        assert entity.current_option == "heating"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("ws_connected", "expect_recheck"), [(True, False), (False, True)])
+    async def test_home_state_already_active_skips_recheck_only_with_ws(
+        self, home_state_entity, ws_connected, expect_recheck
+    ):
+        """Selecting the already-active home state still sends Activate, but with a
+        connected WebSocket no recheck is armed: a no-op produces no WS event (CTRL-17)."""
+        entity = home_state_entity
+        entity.coordinator.ws_connected = ws_connected
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await entity.async_select_option("at_home")
+
+        entity._api.activate_home_state.assert_awaited_once_with("HomeStateAtHome")
+        assert mock_schedule.called is expect_recheck
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("ws_connected", "expect_recheck"), [(True, False), (False, True)])
+    async def test_season_mode_already_active_skips_recheck_only_with_ws(
+        self, season_mode_entity, ws_connected, expect_recheck
+    ):
+        entity = season_mode_entity
+        entity.coordinator.ws_connected = ws_connected
+
+        with patch("custom_components.evon.base_entity.async_call_later") as mock_schedule:
+            await entity.async_select_option("heating")
+
+        entity._api.set_season_mode.assert_awaited_once_with(False)
+        assert mock_schedule.called is expect_recheck

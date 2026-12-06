@@ -23,8 +23,11 @@ edit package.json                           # Change "version": "X.Y.Z"
 npm install --package-lock-only             # Sync package-lock.json
 
 # 2. Commit the version bump AND the changelog entries
-#    - CHANGELOG.md: the version's section must exist; replace "Unreleased" in its
-#      heading with today's date and point its compare link at the tag
+#    - CHANGELOG.md: rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today),
+#      change the `[Unreleased]: …/compare/vPREV...HEAD` link at the bottom to
+#      `[X.Y.Z]: …/compare/vPREV...vX.Y.Z` and add a fresh
+#      `[Unreleased]: …/compare/vX.Y.Z...HEAD` above it (the awk in step 4 only finds
+#      the section once its heading carries the version)
 #    - README.md: one row in the Version History table (version, date, highlights)
 #    (the release tag must contain both — HACS renders README from the tag)
 git add custom_components/evon/manifest.json pyproject.toml package.json package-lock.json CHANGELOG.md README.md
@@ -86,13 +89,16 @@ git branch -D release/vX.Y.Z
 # Either cherry-pick or manually apply the changes
 ```
 
-## HACS Compatibility
+## Marketplace (HACS) Compatibility
 
-HACS automatically picks up releases based on:
+Since Home Assistant 2026.11, HACS is built into Home Assistant as the **Marketplace**. It reads the same
+catalog and the same `hacs.json` as HACS did, and picks up releases based on:
 - **GitHub releases** (not branches)
-- **Tags** matching the version in `manifest.json`
+- **Tags** matching the version in `manifest.json` — the Marketplace refuses to install a manifest without a `version`
 
-The `hacs.json` file in the repo root configures HACS behavior.
+`hacs.json` (repo root) sets the minimum Home Assistant version (`homeassistant`); users on an older HA are
+offered the last release that supports them. Raise it whenever a release needs a newer HA. Publisher docs:
+<https://contributors.home-assistant.io/marketplace/>.
 
 ## Version Numbering
 
@@ -131,4 +137,4 @@ Before releasing:
 After releasing:
 - [ ] GitHub release created with release notes
 - [ ] Release branch deleted (for hotfixes)
-- [ ] Verify release appears in HACS
+- [ ] Verify the release appears in the Marketplace (Settings → Marketplace → Evon Smart Home)

@@ -14,11 +14,19 @@ from typing import Any
 
 import aiohttp
 
-from .api import EvonWsError, EvonWsNotConnectedError, EvonWsTimeoutError, encode_password
+from .api import (
+    EvonWsConnectionLostError,
+    EvonWsError,
+    EvonWsNotConnectedError,
+    EvonWsTimeoutError,
+    encode_password,
+)
 from .const import (
     DEFAULT_LOGIN_TIMEOUT,
     DEFAULT_WS_RECONNECT_DELAY,
     EVON_REMOTE_HOST,
+    WS_CLOSE_TIMEOUT,
+    WS_CONNECT_TIMEOUT,
     WS_DEFAULT_REQUEST_TIMEOUT,
     WS_HEARTBEAT_INTERVAL,
     WS_LOG_MESSAGE_TRUNCATE,
@@ -28,6 +36,7 @@ from .const import (
     WS_RECONNECT_MAX_DELAY,
     WS_RESUBSCRIBE_MAX_ATTEMPTS,
     WS_RESUBSCRIBE_RETRY_DELAY,
+    WS_STABLE_CONNECTION_SECONDS,
     WS_SUBSCRIBE_REQUEST_TIMEOUT,
 )
 
@@ -104,6 +113,11 @@ class EvonWsClient:
         self._session = session
         self._get_session = get_session
         self._on_values_changed = on_values_changed
+        # Subscribe requests with getInitialValues=True still awaiting their reply.
+        # The controller pushes the current values of every subscribed property
+        # before it answers, so ValuesChanged events received meanwhile are a
+        # snapshot, not changes (see receiving_initial_values).
+        self._initial_value_requests = 0
         self._on_connection_state = on_connection_state
 
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -112,11 +126,17 @@ class EvonWsClient:
         self._connected = False
         self._running = False
         self._reconnect_delay = DEFAULT_WS_RECONNECT_DELAY
+        # Backoff in force before the last successful handshake, restored when that
+        # connection drops again before WS_STABLE_CONNECTION_SECONDS (NET-3).
+        self._backoff_before_connect: float = DEFAULT_WS_RECONNECT_DELAY
         self._message_task: asyncio.Task | None = None
         self._resubscribe_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
         self._pending_requests: dict[int, asyncio.Future] = {}
         self._pending_request_times: dict[int, float] = {}
+        # Per-request timeout, so the stale cleanup never fails a request (e.g. a 30 s
+        # subscribe) before its own timer would have.
+        self._pending_request_timeouts: dict[int, float] = {}
         self._subscriptions: list[dict[str, Any]] = []
 
         # Connection quality metrics
@@ -127,6 +147,15 @@ class EvonWsClient:
         self._last_error: str | None = None
         self._response_times: deque[float] = deque(maxlen=100)
         self._has_connected_once: bool = False
+
+    @property
+    def receiving_initial_values(self) -> bool:
+        """Return True while a subscription's initial-value snapshot is arriving.
+
+        Read synchronously from the on_values_changed callback: True means the
+        values are the current state pushed for a (re)subscribe, not a change.
+        """
+        return self._initial_value_requests > 0
 
     @property
     def is_connected(self) -> bool:
@@ -239,15 +268,19 @@ class EvonWsClient:
                 origin = self._host
 
             session = self._get_valid_session()
-            self._ws = await session.ws_connect(
-                self._ws_host,
-                protocols=[WS_PROTOCOL],
-                headers={
-                    "Origin": origin,
-                    "Cookie": cookie,
-                },
-                heartbeat=WS_HEARTBEAT_INTERVAL,
-            )
+            # Bound the opening handshake: without it a half-open TCP connect falls
+            # back to the session default (300 s) and stalls the reconnect loop.
+            async with asyncio.timeout(WS_CONNECT_TIMEOUT):
+                self._ws = await session.ws_connect(
+                    self._ws_host,
+                    protocols=[WS_PROTOCOL],
+                    headers={
+                        "Origin": origin,
+                        "Cookie": cookie,
+                    },
+                    heartbeat=WS_HEARTBEAT_INTERVAL,
+                    timeout=aiohttp.ClientWSTimeout(ws_close=WS_CLOSE_TIMEOUT),
+                )
 
             _LOGGER.debug(
                 "WebSocket connection established to %s, protocol=%s",
@@ -257,7 +290,10 @@ class EvonWsClient:
             return True
 
         except (aiohttp.ClientError, TimeoutError, OSError) as err:
-            _LOGGER.error("WebSocket connection failed: %s", err, exc_info=True)
+            # Routine during an outage (retried every few seconds): no traceback
+            # at WARNING; it stays available at DEBUG.
+            _LOGGER.warning("WebSocket connection failed: %r", err)
+            _LOGGER.debug("WebSocket connection failure details", exc_info=True)
             return False
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.error("Unexpected error during WebSocket connection: %s", err, exc_info=True)
@@ -379,14 +415,17 @@ class EvonWsClient:
                 await self._cleanup_task
             self._cleanup_task = None
 
-        # Reject pending requests before closing connection
-        # to ensure proper error handling
+        # Reject pending requests before closing connection to ensure proper error
+        # handling. These frames were (or may have been) sent already: report a lost
+        # connection, not "not connected", so callers never re-send a non-idempotent
+        # command (the door opener) over HTTP.
         pending = list(self._pending_requests.items())
         self._pending_requests.clear()
         self._pending_request_times.clear()
+        self._pending_request_timeouts.clear()
         for seq_id, future in pending:
             if not future.done():
-                future.set_exception(EvonWsNotConnectedError("WebSocket disconnected"))
+                future.set_exception(EvonWsConnectionLostError("WebSocket disconnected while waiting for the reply"))
             _LOGGER.debug("Rejected pending request: seq=%s", seq_id)
 
         # Close WebSocket connection
@@ -444,6 +483,7 @@ class EvonWsClient:
                         if self._has_connected_once:
                             self._reconnect_count += 1
                         self._has_connected_once = True
+                        self._backoff_before_connect = self._reconnect_delay
                         self._reconnect_delay = DEFAULT_WS_RECONNECT_DELAY
                         # Start periodic stale request cleanup
                         if not self._cleanup_task or self._cleanup_task.done():
@@ -471,6 +511,26 @@ class EvonWsClient:
                 # Handle messages
                 _LOGGER.debug("WS entering _handle_messages, is_connected=%s", self.is_connected)
                 await self._handle_messages()
+
+                if not self.is_connected and self._running:
+                    # The server closed the session (CLOSE/ERROR frame) after a good
+                    # handshake. Without a pause the loop would log in and reconnect
+                    # at network speed against a relay/controller that keeps dropping
+                    # sessions. A connection that lasted resets the backoff; a quick
+                    # drop continues the backoff from before the handshake.
+                    uptime = time.monotonic() - self._connected_at
+                    if uptime >= WS_STABLE_CONNECTION_SECONDS:
+                        base = DEFAULT_WS_RECONNECT_DELAY
+                    else:
+                        base = max(self._backoff_before_connect, self._reconnect_delay)
+                    delay = _calculate_reconnect_delay(base, WS_RECONNECT_MAX_DELAY)
+                    _LOGGER.warning(
+                        "WebSocket closed by the server after %.0f s; reconnecting in %.1f seconds",
+                        uptime,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    self._reconnect_delay = min(base * 2, WS_RECONNECT_MAX_DELAY)
 
             except asyncio.CancelledError:
                 break
@@ -524,7 +584,12 @@ class EvonWsClient:
                     self._connected_at = time.monotonic()
                     _LOGGER.info("WebSocket connected to Evon Smart Home")
                     if self._on_connection_state:
-                        self._on_connection_state(True)
+                        # A consumer bug must not tear down a healthy connection
+                        # (the broad except below would call disconnect()).
+                        try:
+                            self._on_connection_state(True)
+                        except Exception as err:  # pylint: disable=broad-except
+                            _LOGGER.warning("Error in connection state callback: %s", err, exc_info=True)
                     # Note: Don't resubscribe here - let _run_loop handle it
                     # after the message handler is active
                     return
@@ -614,6 +679,7 @@ class EvonWsClient:
                 if sequence_id in self._pending_requests:
                     future = self._pending_requests.pop(sequence_id)
                     start_time = self._pending_request_times.pop(sequence_id, None)
+                    self._pending_request_timeouts.pop(sequence_id, None)
                     if start_time is not None:
                         elapsed_ms = (time.monotonic() - start_time) * 1000
                         self._response_times.append(elapsed_ms)
@@ -668,12 +734,14 @@ class EvonWsClient:
             prop = parts.pop()
             instance_id = ".".join(parts)
 
-            if instance_id not in grouped:
-                grouped[instance_id] = {}
+            # Guard per entry: one malformed entry must not lose the valid updates
+            # for other instances in the same table.
+            value_data = entry.get("value") if isinstance(entry, dict) else None
+            if not isinstance(value_data, dict):
+                _LOGGER.debug("Skipping malformed ValuesChanged entry for %s", key)
+                continue
 
-            # Extract the actual value
-            value_data = entry.get("value", {})
-            grouped[instance_id][prop] = value_data.get("Value")
+            grouped.setdefault(instance_id, {})[prop] = value_data.get("Value")
 
         # Notify callback for each instance
         for instance_id, properties in grouped.items():
@@ -694,30 +762,35 @@ class EvonWsClient:
             self._cleanup_stale_requests()
 
     def _cleanup_stale_requests(self) -> None:
-        """Remove pending requests older than 2x the default timeout.
+        """Fail pending requests older than 2x their own timeout.
 
         Belt-and-suspenders safety net: if asyncio.timeout() somehow doesn't
         fire for a pending request, this prevents stale futures from
-        accumulating in _pending_requests.
+        accumulating in _pending_requests. The future is failed with
+        EvonWsTimeoutError rather than cancelled: a cancel reaches the awaiting
+        task as CancelledError, which its ``except Exception`` handlers (e.g. the
+        resubscribe retry) do not catch.
         """
         if not self._pending_request_times:
             return
 
         now = time.monotonic()
-        stale_threshold = 2 * WS_DEFAULT_REQUEST_TIMEOUT
-        stale_ids = [
-            seq_id for seq_id, created_at in self._pending_request_times.items() if now - created_at > stale_threshold
-        ]
+        stale: list[tuple[int, float]] = []
+        for seq_id, created_at in self._pending_request_times.items():
+            threshold = 2 * self._pending_request_timeouts.get(seq_id, WS_DEFAULT_REQUEST_TIMEOUT)
+            if now - created_at > threshold:
+                stale.append((seq_id, threshold))
 
-        for seq_id in stale_ids:
+        for seq_id, threshold in stale:
             future = self._pending_requests.pop(seq_id, None)
             self._pending_request_times.pop(seq_id, None)
+            self._pending_request_timeouts.pop(seq_id, None)
             if future and not future.done():
-                future.cancel()
+                future.set_exception(EvonWsTimeoutError(f"Stale request cleaned up: seq={seq_id}"))
             _LOGGER.warning(
                 "Cleaned up stale pending request: seq=%s (age > %.0fs)",
                 seq_id,
-                stale_threshold,
+                threshold,
             )
 
     async def _send_request(
@@ -764,26 +837,34 @@ class EvonWsClient:
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending_requests[sequence_id] = future
         self._pending_request_times[sequence_id] = time.monotonic()
+        self._pending_request_timeouts[sequence_id] = request_timeout
 
         try:
             _LOGGER.debug("Sending WS request: method=%s, seq=%s", method_name, sequence_id)
             if not self._ws or self._ws.closed:
                 raise EvonWsNotConnectedError("WebSocket closed before send")
-            await self._ws.send_str(json.dumps(message))
+            try:
+                await self._ws.send_str(json.dumps(message))
+            except (aiohttp.ClientError, OSError, RuntimeError) as err:
+                # The write failed, so the frame never left: callers may use HTTP.
+                raise EvonWsNotConnectedError(f"Failed to send WebSocket request: {err}") from err
             _LOGGER.debug("WS request sent, waiting for response (timeout=%s)", request_timeout)
             async with asyncio.timeout(request_timeout):
                 return await future
         except TimeoutError:
             self._pending_requests.pop(sequence_id, None)
             self._pending_request_times.pop(sequence_id, None)
+            self._pending_request_timeouts.pop(sequence_id, None)
             raise EvonWsTimeoutError(f"Request timeout: {method_name}") from None
         except asyncio.CancelledError:
             self._pending_requests.pop(sequence_id, None)
             self._pending_request_times.pop(sequence_id, None)
+            self._pending_request_timeouts.pop(sequence_id, None)
             raise
         except Exception:
             self._pending_requests.pop(sequence_id, None)
             self._pending_request_times.pop(sequence_id, None)
+            self._pending_request_timeouts.pop(sequence_id, None)
             raise
 
     async def _send_fire_and_forget(
@@ -858,6 +939,7 @@ class EvonWsClient:
         Returns:
             True if the subscription request succeeded, False otherwise.
         """
+        self._initial_value_requests += 1
         try:
             # RegisterValuesChanged(subscribe, subscriptions, getInitialValues, unknownFlag)
             # Use a longer timeout for subscriptions with many devices
@@ -874,6 +956,8 @@ class EvonWsClient:
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.error("Failed to subscribe to instances: %s", err)
             return False
+        finally:
+            self._initial_value_requests -= 1
 
     async def _resubscribe(self) -> None:
         """Re-subscribe to all stored subscriptions after reconnection.
@@ -963,8 +1047,8 @@ class EvonWsClient:
         Unlike :meth:`call_method` (which maps every failure to ``False``) the
         caller can tell the cases apart: ``EvonWsNotConnectedError`` and the
         too-many-pending ``EvonWsError`` mean the frame was never sent, while
-        ``EvonWsTimeoutError`` (or a connection lost while waiting) means it was
-        sent and may still execute. Needed for non-idempotent commands such as
+        ``EvonWsTimeoutError`` and ``EvonWsConnectionLostError`` (connection lost
+        while waiting) mean it was sent and may still execute. Needed for non-idempotent commands such as
         the door opener, which must not be re-sent over HTTP after a send.
         """
         await self._send_request("CallMethod", [f"{instance_id}.{method}", params or []])

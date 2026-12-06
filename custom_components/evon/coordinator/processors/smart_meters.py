@@ -50,10 +50,12 @@ def process_smart_meters(
                 "room_name": get_room_name(instance.get("Group", "")),
                 "power": details.get("PowerActual", 0),
                 "power_unit": details.get("PowerActualUnit", "W"),
-                "energy": details.get("Energy", 0),
+                # None, not 0: a missing reading must not look like a reset of
+                # the total_increasing counter.
+                "energy": details.get("Energy"),
                 "energy_24h": details.get("Energy24h", 0),
                 "feed_in": details.get("FeedIn", 0),
-                "feed_in_energy": details.get("FeedInEnergy", 0),
+                "feed_in_energy": details.get("FeedInEnergy"),
                 "frequency": details.get("Frequency", 0),
                 "voltage_l1": details.get("UL1N", 0),
                 "voltage_l2": details.get("UL2N", 0),

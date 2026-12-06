@@ -827,6 +827,27 @@ class TestAirQualityProcessor:
 class TestSmartMeterProcessor:
     """Tests for smart meter data processor."""
 
+    def test_missing_energy_is_unknown_not_zero(self):
+        """COORD-16: `energy` feeds a total_increasing sensor; reporting 0 for a
+        payload without `Energy` looks like a meter reset to HA (double counting
+        in the Energy dashboard). Missing must stay unknown."""
+        from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
+
+        instances = [{"ID": "meter_1", "ClassName": "Energy.SmartMeter", "Name": "Meter", "Group": ""}]
+        meters = process_smart_meters({"meter_1": {"PowerActual": 100}}, instances, lambda g: "")
+
+        assert meters[0]["energy"] is None
+
+    def test_missing_feed_in_energy_is_unknown_not_zero(self):
+        """COORD-16 (feed-in): `feed_in_energy` also feeds a total_increasing sensor,
+        so a payload without `FeedInEnergy` must not report 0 (a meter reset)."""
+        from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
+
+        instances = [{"ID": "meter_1", "ClassName": "Energy.SmartMeter", "Name": "Meter", "Group": ""}]
+        meters = process_smart_meters({"meter_1": {"PowerActual": 100}}, instances, lambda g: "")
+
+        assert meters[0]["feed_in_energy"] is None
+
     def test_process_smart_meters(self):
         """Test smart meter processor extracts data correctly."""
         from custom_components.evon.coordinator.processors.smart_meters import process_smart_meters
@@ -1003,8 +1024,9 @@ class TestPyAVImportError:
         try:
             from homeassistant.exceptions import HomeAssistantError
 
-            with pytest.raises(HomeAssistantError, match="PyAV/Pillow packages are not available"):
+            with pytest.raises(HomeAssistantError) as exc_info:
                 recorder._encode_mp4(Path("/tmp/test.mp4"))
+            assert exc_info.value.translation_key == "recording_libraries_missing"
         finally:
             if had_av:
                 sys.modules["av"] = old_av
@@ -1161,8 +1183,10 @@ class TestCameraWillRemoveFromHass:
         with open("custom_components/evon/camera.py") as f:
             source = f.read()
 
-        # Verify the method body contains the expected logic
-        assert "self._recorder.is_recording" in source
+        # Verify the method body contains the expected logic: the recorder is
+        # stopped in any non-IDLE state, including STARTING (REVIEW-D3; behaviour
+        # in test_camera.py::TestEvonCameraRemoval).
+        assert "self._recorder.state != RecordingState.IDLE" in source
         assert "await self._recorder.async_stop()" in source
         assert "await super().async_will_remove_from_hass()" in source
 
@@ -1219,7 +1243,7 @@ class TestMigrationChain:
 
         result = await async_migrate_entry(hass, config_entry)
 
-        assert result is True
+        assert result is None
         assert config_entry.version == 3
         assert versions == [2, 3]
         assert config_entry.data[CONF_CONNECTION_TYPE] == CONNECTION_TYPE_LOCAL
@@ -1245,7 +1269,7 @@ class TestMigrationChain:
 
         result = await async_migrate_entry(hass, config_entry)
 
-        assert result is True
+        assert result is None
         assert config_entry.version == 3
         assert config_entry.data[CONF_CONNECTION_TYPE] == CONNECTION_TYPE_LOCAL
 
@@ -1260,21 +1284,8 @@ class TestMigrationChain:
 
         result = await async_migrate_entry(hass, config_entry)
 
-        assert result is True
+        assert result is None
         hass.config_entries.async_update_entry.assert_not_called()
-
-    async def test_migration_future_version_fails(self):
-        """Test that future version returns False."""
-        from custom_components.evon.__init__ import async_migrate_entry
-
-        hass = MagicMock()
-
-        config_entry = MagicMock()
-        config_entry.version = 99
-
-        result = await async_migrate_entry(hass, config_entry)
-
-        assert result is False
 
 
 class TestSelectEntitiesInheritance:
@@ -1467,7 +1478,8 @@ class TestProcessorEdgeCases:
         instances = [{"ID": "B1", "ClassName": "SmartCOM.Blind.Blind", "Name": "Blind 1", "Group": "g1"}]
         result = process_blinds({"B1": {}}, instances, self._get_room_name)
         assert len(result) == 1
-        assert result[0]["position"] == 0
+        # COORD-16: a missing Position is unknown, not "fully open" (0)
+        assert result[0]["position"] is None
         assert result[0]["angle"] == 0
         assert result[0]["is_moving"] is False
         assert result[0]["is_group"] is False
@@ -1626,6 +1638,34 @@ class TestProcessorEdgeCases:
         result = process_climates({"C1": details}, instances, self._get_room_name, False)
         assert result[0]["mode_saved"] == 7
 
+    def test_climate_missing_temperatures_are_unknown(self):
+        """COORD-16: missing ActualTemperature/SetTemperature are None (unknown), not 0 °C."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        for season in (False, True):
+            result = process_climates({"C1": {}}, instances, self._get_room_name, season)
+            assert result[0]["current_temperature"] is None
+            assert result[0]["target_temperature"] is None
+
+    def test_climate_mode_saved_default_follows_season(self):
+        """COORD-16: without ModeSaved/MainState the default is comfort of the season."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        assert process_climates({"C1": {}}, instances, self._get_room_name, False)[0]["mode_saved"] == 4
+        assert process_climates({"C1": {}}, instances, self._get_room_name, True)[0]["mode_saved"] == 7
+
+    def test_climate_mode_saved_default_follows_the_rooms_cooling_mode(self):
+        """The preset is read with the room's CoolingMode, so the default must match it."""
+        from custom_components.evon.coordinator.processors.climate import process_climates
+
+        instances = [{"ID": "C1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Climate", "Group": "g1"}]
+        cooling_room = {"C1": {"CoolingMode": True}}
+        heating_room = {"C1": {"CoolingMode": False}}
+        assert process_climates(cooling_room, instances, self._get_room_name, False)[0]["mode_saved"] == 7
+        assert process_climates(heating_room, instances, self._get_room_name, True)[0]["mode_saved"] == 4
+
     def test_climate_heating_min_max_includes_protection(self):
         """Heating mode min_temp considers protection_temp."""
         from custom_components.evon.coordinator.processors.climate import process_climates
@@ -1652,3 +1692,88 @@ class TestProcessorEdgeCases:
         ]
         result = process_climates({"C1": {}, "C2": {}, "S1": {}}, instances, self._get_room_name, False)
         assert len(result) == 2
+
+
+def _detail_processors():
+    """(name, class name, call) for every processor that reads instance details."""
+    from custom_components.evon.const import (
+        EVON_CLASS_AIR_QUALITY,
+        EVON_CLASS_BATHROOM_RADIATOR,
+        EVON_CLASS_BLIND,
+        EVON_CLASS_CLIMATE,
+        EVON_CLASS_HOME_STATE,
+        EVON_CLASS_INTERCOM_2N,
+        EVON_CLASS_INTERCOM_2N_CAM,
+        EVON_CLASS_LIGHT_DIM,
+        EVON_CLASS_SECURITY_DOOR,
+        EVON_CLASS_SMART_METER,
+        EVON_CLASS_VALVE,
+    )
+    from custom_components.evon.coordinator import processors as p
+
+    def room(_group):
+        return ""
+
+    return [
+        ("lights", EVON_CLASS_LIGHT_DIM, lambda d, i: p.process_lights(d, i, room)),
+        ("blinds", EVON_CLASS_BLIND, lambda d, i: p.process_blinds(d, i, room)),
+        ("climates", EVON_CLASS_CLIMATE, lambda d, i: p.process_climates(d, i, room, False)),
+        ("smart_meters", EVON_CLASS_SMART_METER, lambda d, i: p.process_smart_meters(d, i, room)),
+        ("air_quality", EVON_CLASS_AIR_QUALITY, lambda d, i: p.process_air_quality(d, i, room)),
+        ("valves", EVON_CLASS_VALVE, lambda d, i: p.process_valves(d, i, room)),
+        ("home_states", EVON_CLASS_HOME_STATE, lambda d, i: p.process_home_states(d, i)),
+        ("bathroom_radiators", EVON_CLASS_BATHROOM_RADIATOR, lambda d, i: p.process_bathroom_radiators(d, i, room)),
+        ("security_doors", EVON_CLASS_SECURITY_DOOR, lambda d, i: p.process_security_doors(d, i, room)),
+        ("intercoms", EVON_CLASS_INTERCOM_2N, lambda d, i: p.process_intercoms(d, i, room)),
+        ("cameras", EVON_CLASS_INTERCOM_2N_CAM, lambda d, i: p.process_cameras(d, i, room)),
+    ]
+
+
+_DETAIL_PROCESSOR_NAMES = [
+    "lights",
+    "blinds",
+    "climates",
+    "smart_meters",
+    "air_quality",
+    "valves",
+    "home_states",
+    "bathroom_radiators",
+    "security_doors",
+    "intercoms",
+    "cameras",
+]
+
+
+@pytest.mark.parametrize("name", _DETAIL_PROCESSOR_NAMES)
+class TestProcessorGuards:
+    """The 'skip unnamed / skip missing details' contract every processor keeps.
+
+    Unnamed instances are templates and unused channels; the poll never fetches
+    their details (AGENTS.md → Note #7), so a processor that did not skip them
+    would create bogus entities. A named instance whose detail GET failed is
+    skipped here; the coordinator carries its previous dict over.
+    """
+
+    def _processor(self, name):
+        return next((cls, call) for n, cls, call in _detail_processors() if n == name)
+
+    def test_named_instance_with_details_is_processed(self, name):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "Thing", "Group": ""}]
+        result = call({instance_id: {"CO2Value": 500}}, instances)
+        assert [e["id"] for e in result] == [instance_id]
+
+    def test_unnamed_instance_is_skipped(self, name):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "", "Group": ""}]
+        assert call({instance_id: {"CO2Value": 500}}, instances) == []
+
+    def test_named_instance_without_details_is_skipped(self, name, caplog):
+        class_name, call = self._processor(name)
+        instance_id = "Inst1" if name != "home_states" else "HomeStateX"
+        instances = [{"ID": instance_id, "ClassName": class_name, "Name": "Thing", "Group": ""}]
+        with caplog.at_level("WARNING"):
+            assert call({}, instances) == []
+        assert instance_id in caplog.text

@@ -598,6 +598,113 @@ class TestEvonApiWebSocketControl:
         mock_api_with_ws._request.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_open_intercom_door_not_resent_when_ws_drops_while_waiting(self, mock_api_with_ws):
+        """NET-1: the WebSocket drops (heartbeat failure, server CLOSE, reload) after the
+        SwitchOnFor frame was sent but before its Callback arrived. The real client's
+        disconnect() fails the waiting request; the door must NOT get a second pulse over
+        HTTP — the first one may already have released it."""
+        import asyncio
+
+        from custom_components.evon.ws_client import EvonWsClient
+
+        mock_api_with_ws.set_instance_classes(
+            [{"ID": "Intercom2N1000", "ClassName": "Security.Intercom.2N.Intercom2N"}]
+        )
+        ws = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+        sent = asyncio.Event()
+        sock = MagicMock()
+        sock.closed = False
+        sock.close = AsyncMock()
+        sock.send_str = AsyncMock(side_effect=lambda _data: sent.set())
+        ws._ws = sock
+        ws._connected = True
+        mock_api_with_ws.set_ws_client(ws)
+
+        task = asyncio.create_task(mock_api_with_ws.open_intercom_door("Intercom2N1000"))
+        await asyncio.wait_for(sent.wait(), 1)
+        await ws.disconnect()
+
+        with pytest.raises(EvonApiError):
+            await task
+        sock.send_str.assert_awaited_once()
+        mock_api_with_ws._request.assert_not_called()
+
+    @staticmethod
+    def _ws_that_times_out():
+        """A connected WS client whose request was sent but never answered."""
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)  # what the real client returns on timeout
+        mock_ws.call_method_checked = AsyncMock(side_effect=EvonWsTimeoutError("Request timeout: CallMethod"))
+        return mock_ws
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("instance_id", "class_name", "api_call", "evon_method"),
+        [
+            ("Radiator1", "Heating.BathroomRadiator", "turn_off_bathroom_radiator", "Switch"),
+            ("Scene1", "System.SceneApp", "execute_scene", "Execute"),
+        ],
+    )
+    async def test_non_idempotent_command_not_resent_after_ws_timeout(
+        self, mock_api_with_ws, instance_id, class_name, api_call, evon_method
+    ):
+        """NET-6: the radiator Switch is a toggle and a scene Execute runs the scene. A WS
+        timeout means the frame left and may still execute (serial controller), so an
+        HTTP re-send would toggle the radiator back on / run the scene twice."""
+        mock_api_with_ws.set_instance_classes([{"ID": instance_id, "ClassName": class_name}])
+        mock_ws = self._ws_that_times_out()
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        with pytest.raises(EvonApiError, match="not re-sending"):
+            await getattr(mock_api_with_ws, api_call)(instance_id)
+
+        assert mock_ws.call_method.await_count + mock_ws.call_method_checked.await_count == 1
+        mock_api_with_ws._request.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_non_idempotent_command_uses_http_when_ws_frame_never_sent(self, mock_api_with_ws):
+        """NET-6: if the frame provably never left, the single HTTP send is safe."""
+        from custom_components.evon.api import EvonWsNotConnectedError
+
+        mock_api_with_ws.set_instance_classes([{"ID": "Radiator1", "ClassName": "Heating.BathroomRadiator"}])
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)
+        mock_ws.call_method_checked = AsyncMock(side_effect=EvonWsNotConnectedError("WebSocket closed before send"))
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        await mock_api_with_ws.turn_off_bathroom_radiator("Radiator1")
+
+        mock_api_with_ws._request.assert_awaited_once_with("POST", "/instances/Radiator1/Switch", [])
+
+    @pytest.mark.asyncio
+    async def test_idempotent_command_still_falls_back_after_ws_timeout(self, mock_api_with_ws):
+        """Explicit commands (SwitchOff) are safe to repeat and keep the HTTP fallback."""
+        mock_ws = self._ws_that_times_out()
+        mock_api_with_ws.set_ws_client(mock_ws)
+
+        await mock_api_with_ws.turn_off_light("Light1")
+
+        mock_api_with_ws._request.assert_awaited_once_with("POST", "/instances/Light1/AmznTurnOff", [])
+
+    @pytest.mark.asyncio
+    async def test_door_opener_via_generic_call_method_is_not_resent(self, mock_api_with_ws):
+        """NET-8: routing the door opener through the generic call_method must not
+        reach the re-send-after-timeout path either."""
+        mock_api_with_ws.set_instance_classes(
+            [{"ID": "Intercom2N1000", "ClassName": "Security.Intercom.2N.Intercom2N"}]
+        )
+        mock_api_with_ws.set_ws_client(self._ws_that_times_out())
+
+        with pytest.raises(EvonApiError):
+            await mock_api_with_ws.call_method("Intercom2N1000", "SwitchOnFor", ["2"])
+
+        mock_api_with_ws._request.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_open_intercom_door_falls_back_to_http_when_ws_never_sent(self, mock_api_with_ws):
         """If the frame never left (socket closed before send), HTTP is safe."""
         from custom_components.evon.api import EvonWsNotConnectedError
@@ -1400,8 +1507,13 @@ class TestApiErrorHandling:
 
         api_with_token._session = mock_session
 
-        with pytest.raises(EvonAuthError, match="Access forbidden"):
+        with pytest.raises(EvonAuthError, match="Access forbidden") as exc_info:
             await api_with_token._request("GET", "/instances")
+        # A 403 on an API call is a missing permission on that object, kept
+        # distinguishable from a credential failure (the poll treats it as a miss).
+        from custom_components.evon.api import EvonForbiddenError
+
+        assert isinstance(exc_info.value, EvonForbiddenError)
 
     @pytest.mark.asyncio
     async def test_request_404_not_found(self, api_with_token):
@@ -1920,7 +2032,9 @@ class TestLoginErrorHandling:
 
     @pytest.mark.asyncio
     async def test_login_timeout(self):
-        """Test timeout during login propagates."""
+        """NET-5: aiohttp's total timeout is a bare TimeoutError. login() must map it to
+        EvonConnectionError (transient: cached data, no reauth) and back off, instead of
+        letting it escape every EvonApiError handler."""
         api = EvonApi(
             host="http://192.168.1.100",
             username="user",
@@ -1933,9 +2047,81 @@ class TestLoginErrorHandling:
 
         api._session = mock_session
 
-        # TimeoutError is not a ClientError, so it should propagate
-        with pytest.raises(TimeoutError):
+        with pytest.raises(EvonConnectionError) as exc_info:
             await api.login()
+        assert not isinstance(exc_info.value, EvonAuthError)
+        assert api._login_failure_count == 1
+
+    @pytest.mark.asyncio
+    async def test_request_with_expired_token_and_login_timeout_is_connection_error(self):
+        """NET-5: the hourly token refresh runs inside _request; a login timeout there
+        must surface as EvonConnectionError, not a bare TimeoutError."""
+        import time
+
+        from custom_components.evon.api import TOKEN_TTL_SECONDS
+
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._token = "old"
+        # Expired relative to time.monotonic(): a bare 0.0 only reads as expired once
+        # the process's monotonic clock exceeds TOKEN_TTL_SECONDS, which is false on a
+        # freshly booted CI runner — the token then looked valid, no re-login ran, and
+        # the request proceeded (flaky CI failure). Anchor to monotonic() so it is
+        # expired on any machine.
+        api._token_timestamp = time.monotonic() - TOKEN_TTL_SECONDS - 1
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post.side_effect = TimeoutError()
+        api._session = mock_session
+
+        with pytest.raises(EvonConnectionError):
+            await api._request("GET", "/instances")
+        mock_session.request.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+    async def test_login_server_error_is_connection_error(self, status):
+        """NET-4: a relay/controller restart (5xx) or throttle (429) during login is not a
+        credentials problem — reported as EvonAuthError it opened the reauth dialog."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        resp = AsyncMock()
+        resp.status = status
+        resp.reason = "Service Unavailable"
+        resp.headers = {}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post = MagicMock(return_value=resp)
+        api._session = mock_session
+
+        with pytest.raises(EvonConnectionError) as exc_info:
+            await api.login()
+        assert not isinstance(exc_info.value, EvonAuthError)
+        assert api._login_failure_count == 1  # still backs off
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [401, 403])
+    async def test_login_rejected_is_auth_error(self, status):
+        """401/403 remain real credential failures."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        resp = AsyncMock()
+        resp.status = status
+        resp.reason = "Unauthorized"
+        resp.headers = {}
+        resp.__aenter__ = AsyncMock(return_value=resp)
+        resp.__aexit__ = AsyncMock(return_value=False)
+        mock_session = MagicMock()
+        mock_session.closed = False
+        mock_session.post = MagicMock(return_value=resp)
+        api._session = mock_session
+
+        with pytest.raises(EvonAuthError) as exc_info:
+            await api.login()
+        assert not isinstance(exc_info.value, EvonRateLimitError)
+        # A rejected login is a credential failure, never the per-object 403 type.
+        from custom_components.evon.api import EvonForbiddenError
+
+        assert not isinstance(exc_info.value, EvonForbiddenError)
 
 
 class TestDebugLogging:
@@ -2231,6 +2417,15 @@ class TestTryWsControl:
         assert result is True
         ws_api._ws_client.call_method.assert_called_once_with("SC1.Blind1", "MoveToPosition", [30, 60], False)
 
+    def test_unknown_blind_position_drops_the_cache(self, ws_api):
+        """COORD-16: an unknown position (None) must not keep a stale cached value
+        that MoveToPosition would send along with a tilt command."""
+        ws_api._blind_positions = {}
+        ws_api.update_blind_position("SC1.Blind1", 40)
+        assert ws_api.get_blind_position("SC1.Blind1") == 40
+        ws_api.update_blind_position("SC1.Blind1", None)
+        assert ws_api.get_blind_position("SC1.Blind1") is None
+
     @pytest.mark.asyncio
     async def test_blind_set_angle_no_cached_position_returns_false(self, ws_api):
         """SetAngle without cached position falls back to HTTP."""
@@ -2418,6 +2613,26 @@ class TestRequestAuthRetry:
         return api
 
     @pytest.mark.asyncio
+    async def test_request_401_login_timeout_is_connection_error(self):
+        """MUT-7: the re-login after a 401 times out (real login(), bare TimeoutError
+        from aiohttp). That is an outage, never EvonAuthError / reauth."""
+        api = self._api_with_401_then(401)
+        api._session.post = MagicMock(side_effect=TimeoutError())
+        with pytest.raises(EvonConnectionError) as exc_info:
+            await api._request("GET", "/test")
+        assert not isinstance(exc_info.value, EvonAuthError)
+
+    @pytest.mark.asyncio
+    async def test_request_401_unexpected_login_error_is_not_auth_error(self):
+        """MUT-7: only a real credential failure becomes EvonAuthError. Any other error
+        from the re-login (e.g. the session closed during shutdown) propagates as itself
+        instead of being turned into a reauth prompt."""
+        api = self._api_with_401_then(401)
+        api.login = AsyncMock(side_effect=RuntimeError("Session is closed"))
+        with pytest.raises(RuntimeError, match="Session is closed"):
+            await api._request("GET", "/test")
+
+    @pytest.mark.asyncio
     async def test_request_401_login_rate_limited_keeps_rate_limit_type(self):
         api = self._api_with_401_then(401)
         api.login = AsyncMock(side_effect=EvonRateLimitError("too many logins"))
@@ -2442,8 +2657,9 @@ class TestRequestAuthRetry:
         assert not isinstance(exc_info.value, EvonAuthError)
 
     @pytest.mark.asyncio
-    async def test_request_401_login_failure_does_not_leave_none_token(self):
-        """After failed re-auth, token should not be left as None for next caller."""
+    async def test_request_401_login_failure_clears_rejected_token_and_backs_off(self):
+        """After a failed re-auth the rejected token is dropped (the next caller logs in
+        again instead of re-using it) and the login backoff is armed."""
         import time
 
         api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
@@ -2467,5 +2683,223 @@ class TestRequestAuthRetry:
         with pytest.raises(EvonConnectionError):
             await api._request("GET", "/test")
 
+        assert api._token is None
         # Backoff should be set, preventing immediate retry storm
-        assert api._login_failure_count >= 1
+        assert api._login_failure_count == 1
+
+
+def _json_resp(status=200, payload=None):
+    resp = AsyncMock()
+    resp.status = status
+    resp.reason = "OK"
+    resp.headers = {"Content-Type": "application/json"}
+    resp.json = AsyncMock(return_value=payload)
+    resp.__aenter__ = AsyncMock(return_value=resp)
+    resp.__aexit__ = AsyncMock(return_value=False)
+    return resp
+
+
+class TestConcurrent401Relogin:
+    @pytest.mark.asyncio
+    async def test_concurrent_401s_log_in_once(self):
+        """NET-7: requests that all got a 401 with the same expired token must not each
+        log in again; the first re-login serves the others."""
+        import asyncio
+        import time
+
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._token = "old"
+        api._token_timestamp = time.monotonic()
+
+        def request(method, url, headers, **_kw):
+            token = headers["Cookie"].removeprefix("token=")
+            resp = _json_resp(401 if token == "old" else 200, {"data": []})
+
+            async def enter():
+                await asyncio.sleep(0)  # all requests are in flight with the old token
+                return resp
+
+            resp.__aenter__ = AsyncMock(side_effect=enter)
+            return resp
+
+        session = MagicMock()
+        session.closed = False
+        session.request = MagicMock(side_effect=request)
+        api._session = session
+
+        async def fake_login():
+            await asyncio.sleep(0)
+            api._token = "new"
+            api._token_timestamp = time.monotonic()
+            return "new"
+
+        api.login = AsyncMock(side_effect=fake_login)
+
+        results = await asyncio.gather(*(api._request("GET", f"/instances/L{i}") for i in range(5)))
+
+        assert results == [{"data": []}] * 5
+        assert api.login.await_count == 1
+
+
+class TestPayloadShape:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("payload", [[], "oops", None])
+    @pytest.mark.parametrize("call", ["get_instances", "get_instance"])
+    async def test_non_dict_payload_is_api_error(self, call, payload):
+        """NET-15: a JSON list/string/null reply is an EvonApiError (handled by the
+        coordinator), not an AttributeError escaping every handler."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._request = AsyncMock(return_value=payload)
+        args = ("Light1",) if call == "get_instance" else ()
+        with pytest.raises(EvonApiError):
+            await getattr(api, call)(*args)
+
+    @pytest.mark.asyncio
+    async def test_get_instance_validates_id_before_requesting(self):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._request = AsyncMock(return_value={"data": {}})
+        with pytest.raises(ValueError):
+            await api.get_instance("..")
+        api._request.assert_not_called()
+
+
+class TestGetRooms:
+    @pytest.mark.asyncio
+    async def test_only_named_non_template_rooms(self):
+        """Area sync: only named System.Location.Room instances that are not the class
+        template (System.Location.*) become rooms."""
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api.get_instances = AsyncMock(
+            return_value=[
+                {"ID": "Room1", "ClassName": "System.Location.Room", "Name": "Kitchen"},
+                {"ID": "Room2", "ClassName": "System.Location.Room", "Name": ""},
+                {"ID": "System.Location.Room", "ClassName": "System.Location.Room", "Name": "Template"},
+                {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim", "Name": "Lamp"},
+            ]
+        )
+        assert await api.get_rooms() == {"Room1": "Kitchen"}
+
+
+class TestClose:
+    @pytest.mark.asyncio
+    async def test_close_wipes_credentials_and_caches_and_closes_own_session(self):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        own = MagicMock()
+        own.close = AsyncMock()
+        api._session = own
+        api._own_session = True
+        api._token = "t"
+        api.set_instance_classes([{"ID": "L1", "ClassName": "X"}])
+        api.update_blind_angle("B1", 10)
+        api.update_blind_position("B1", 20)
+        api._login_failure_count = 3
+
+        await api.close()
+
+        own.close.assert_awaited_once()
+        assert api._session is None
+        assert api._token is None
+        assert api._password == ""
+        assert api._username == ""
+        assert api._instance_classes == {}
+        assert api.get_blind_angle("B1") is None
+        assert api.get_blind_position("B1") is None
+        assert api._login_failure_count == 0
+
+    @pytest.mark.asyncio
+    async def test_close_leaves_a_shared_session_open(self):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        shared = MagicMock()
+        shared.close = AsyncMock()
+        api._session = shared
+        await api.close()
+        shared.close.assert_not_awaited()
+        assert api._password == ""
+
+
+class TestTestConnection:
+    """test_connection() is used by setup and the config flow."""
+
+    def _api(self):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api.get_instances = AsyncMock(return_value=[])
+        return api
+
+    @pytest.mark.asyncio
+    async def test_success(self):
+        api = self._api()
+        api.login = AsyncMock(return_value="t")
+        assert await api.test_connection() is True
+
+    @pytest.mark.asyncio
+    async def test_bad_credentials_reraised(self):
+        api = self._api()
+        api.login = AsyncMock(side_effect=EvonAuthError("bad"))
+        with pytest.raises(EvonAuthError):
+            await api.test_connection()
+
+    @pytest.mark.asyncio
+    async def test_rate_limit_reraised_with_its_type(self):
+        api = self._api()
+        api.login = AsyncMock(side_effect=EvonRateLimitError("wait"))
+        with pytest.raises(EvonRateLimitError):
+            await api.test_connection()
+
+    @pytest.mark.asyncio
+    async def test_unreachable_returns_false(self):
+        api = self._api()
+        api.login = AsyncMock(side_effect=EvonConnectionError("refused"))
+        assert await api.test_connection() is False
+
+    @pytest.mark.asyncio
+    async def test_login_timeout_returns_false_like_any_outage(self):
+        """With NET-5 a login timeout is an EvonConnectionError, so it is reported the
+        same way as an unreachable host."""
+        api = self._api()
+        session = MagicMock()
+        session.closed = False
+        session.post = MagicMock(side_effect=TimeoutError())
+        api._session = session
+        assert await api.test_connection() is False
+
+    @pytest.mark.asyncio
+    async def test_api_error_from_listing_returns_false(self):
+        api = self._api()
+        api.login = AsyncMock(return_value="t")
+        api.get_instances = AsyncMock(side_effect=EvonApiError("404"))
+        assert await api.test_connection() is False
+
+
+class TestWrapperTargets:
+    """API wrappers that carry logic: the method and target they send."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("call", "args", "expected"),
+        [
+            ("turn_on_bathroom_radiator", ("Rad1",), ("Rad1", "SwitchOneTime", None)),
+            ("turn_off_bathroom_radiator", ("Rad1",), ("Rad1", "Switch", None)),
+            ("all_climate_comfort", (), ("Base.ehThermostat", "AllDayMode", None)),
+            ("all_climate_eco", (), ("Base.ehThermostat", "AllNightMode", None)),
+            ("all_climate_away", (), ("Base.ehThermostat", "AllFreezeMode", None)),
+            ("open_all_blinds", (), ("Base.bBlind", "OpenAll", [None])),
+            ("close_all_blinds", (), ("Base.bBlind", "CloseAll", [None])),
+            ("stop_all_blinds", (), ("Base.bBlind", "StopAll", [None])),
+            ("set_light_color_temp", ("L1", 3000), ("L1", "SetColorTemp", [3000])),
+            ("execute_scene", ("Scene1",), ("Scene1", "Execute", None)),
+            ("activate_home_state", ("HomeStateNight",), ("HomeStateNight", "Activate", None)),
+        ],
+    )
+    async def test_wrapper_sends(self, call, args, expected):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api.call_method = AsyncMock(return_value={})
+        await getattr(api, call)(*args)
+        sent = api.call_method.await_args.args
+        assert (sent + (None,))[:3] == expected
+
+    @pytest.mark.asyncio
+    async def test_season_mode_http_without_ws(self):
+        api = EvonApi(host="http://192.168.1.100", username="user", password="pass")
+        api._request = AsyncMock(return_value={})
+        await api.set_season_mode(True)
+        api._request.assert_awaited_once_with("PUT", "/instances/Base.ehThermostat/IsCool", {"value": True})

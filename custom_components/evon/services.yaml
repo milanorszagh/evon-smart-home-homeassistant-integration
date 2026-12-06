@@ -4,7 +4,7 @@ refresh:
 
 reconnect_websocket:
   name: Reconnect WebSocket
-  description: Reconnect the WebSocket connection to the Evon system. Use this if real-time updates stop working.
+  description: Re-establish the WebSocket connection to the Evon system. Use this if real-time updates stop working.
 
 set_home_state:
   name: Set Home State

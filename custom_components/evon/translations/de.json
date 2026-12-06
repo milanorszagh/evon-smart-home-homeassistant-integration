@@ -87,8 +87,8 @@
   },
   "issues": {
     "connection_failed": {
-      "title": "Evon Smart Home Verbindung fehlgeschlagen",
-      "description": "Die Integration konnte {failures} Mal in Folge keine Verbindung zu Ihrem Evon Smart Home System herstellen.\n\nLetzter Fehler: {error}\n\nBitte überprüfen Sie:\n- Ihr Evon-System ist eingeschaltet und mit dem Netzwerk verbunden\n- Die Host-URL in der Integrationskonfiguration ist korrekt\n- Ihr Netzwerk erlaubt Verbindungen zum Evon-System\n\nDie Integration wird automatisch wiederhergestellt, wenn die Verbindung wiederhergestellt ist."
+      "title": "Verbindung zu Evon Smart Home fehlgeschlagen",
+      "description": "Die Integration konnte {failures} Mal in Folge keine Verbindung zu Ihrem Evon-Smart-Home-System herstellen.\n\nLetzter Fehler: {error}\n\nBitte überprüfen Sie:\n- Ihr Evon-System ist eingeschaltet und mit dem Netzwerk verbunden\n- Die Host-URL in der Integrationskonfiguration ist korrekt\n- Ihr Netzwerk erlaubt Verbindungen zum Evon-System\n\nDie Integration arbeitet automatisch weiter, sobald die Verbindung wiederhergestellt ist."
     },
     "stale_entities_cleaned": {
       "title": "Veraltete Entitäten entfernt",
@@ -107,18 +107,14 @@
         "step": {
           "confirm": {
             "title": "Relaisausgänge zu Light-Entitäten migriert",
-            "description": "Evon Relaisausgänge (L1144/L1244-Module) wurden von switch-Entitäten zu light-Entitäten migriert.\n\n{count} switch-Entitäten wurden entfernt und durch light-Entitäten ersetzt: {entities}\n\nBitte aktualisieren Sie alle Automationen, Dashboards oder Skripte, die auf die alten switch-Entitäts-IDs verweisen, um die neuen light-Entitäts-IDs zu verwenden."
+            "description": "Evon-Relaisausgänge (L1144/L1244-Module) wurden von switch-Entitäten zu light-Entitäten migriert.\n\n{count} switch-Entitäten wurden entfernt und durch light-Entitäten ersetzt: {entities}\n\nBitte aktualisieren Sie alle Automationen, Dashboards oder Skripte, die auf die alten switch-Entitäts-IDs verweisen, um die neuen light-Entitäts-IDs zu verwenden."
           }
         }
       }
     },
     "websocket_disconnected": {
-      "title": "Evon WebSocket getrennt",
+      "title": "Evon-WebSocket getrennt",
       "description": "Die WebSocket-Verbindung zu Ihrem Evon-System wurde unterbrochen. Echtzeit-Updates sind vorübergehend nicht verfügbar und die Integration verwendet HTTP-Polling als Fallback.\n\nDie Verbindung wird automatisch wiederhergestellt, sobald sie verfügbar ist. Falls das Problem weiterhin besteht, versuchen Sie den Dienst `evon.reconnect_websocket` aufzurufen."
-    },
-    "config_migration_failed": {
-      "title": "Evon Konfigurationsmigration fehlgeschlagen",
-      "description": "Ihre Evon Smart Home Konfiguration wurde mit einer neueren Version der Integration erstellt (Version {current_version}) und kann nicht mit der aktuellen Version verwendet werden (unterstützt bis Version {supported_version}).\n\nBitte aktualisieren Sie die Evon Smart Home Integration auf die neueste Version oder entfernen und fügen Sie die Integration erneut hinzu."
     }
   },
   "entity": {
@@ -199,13 +195,13 @@
         "name": "Temperatur"
       },
       "energy_today": {
-        "name": "Energie Heute"
+        "name": "Energie heute"
       },
       "energy_this_month": {
-        "name": "Energie Diesen Monat"
+        "name": "Energie diesen Monat"
       },
       "websocket_status": {
-        "name": "WebSocket Status",
+        "name": "WebSocket-Status",
         "state": {
           "connected": "Verbunden",
           "disconnected": "Getrennt",
@@ -213,7 +209,7 @@
         }
       },
       "websocket_latency": {
-        "name": "WebSocket Latenz"
+        "name": "WebSocket-Latenz"
       },
       "weather_temperature": {
         "name": "Temperatur"
@@ -259,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Tage seit Regen"
+      },
+      "power": {
+        "name": "Leistung"
+      },
+      "energy": {
+        "name": "Energie gesamt"
+      },
+      "energy_24h": {
+        "name": "Energie (24 h gleitend)"
+      },
+      "voltage_l1": {
+        "name": "Spannung L1"
+      },
+      "voltage_l2": {
+        "name": "Spannung L2"
+      },
+      "voltage_l3": {
+        "name": "Spannung L3"
+      },
+      "current_l1": {
+        "name": "Strom L1"
+      },
+      "current_l2": {
+        "name": "Strom L2"
+      },
+      "current_l3": {
+        "name": "Strom L3"
+      },
+      "frequency": {
+        "name": "Frequenz"
+      },
+      "feed_in_energy": {
+        "name": "Einspeiseenergie gesamt"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Luftfeuchtigkeit"
       }
     },
     "select": {
@@ -278,6 +313,16 @@
           "work": "Arbeit"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Schnappschuss {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} Schnappschüsse"
     }
   },
   "selector": {
@@ -312,7 +357,7 @@
     "step": {
       "user": {
         "title": "Mit Evon Smart Home verbinden",
-        "description": "Wählen Sie, wie Sie sich mit Ihrem Evon Smart Home System verbinden möchten.",
+        "description": "Wählen Sie, wie Sie sich mit Ihrem Evon-Smart-Home-System verbinden möchten.",
         "data": {
           "connection_type": "Verbindungstyp"
         },
@@ -322,7 +367,7 @@
       },
       "local": {
         "title": "Lokale Netzwerkverbindung",
-        "description": "Geben Sie Ihre lokalen Evon Smart Home Verbindungsdaten ein. Die IP-Adresse finden Sie in Ihrem Router oder in den Evon-Systemeinstellungen.",
+        "description": "Geben Sie Ihre lokalen Verbindungsdaten für Evon Smart Home ein. Die IP-Adresse finden Sie in Ihrem Router oder in den Evon-Systemeinstellungen.",
         "data": {
           "host": "Host-URL oder IP-Adresse",
           "username": "Benutzername",
@@ -331,19 +376,19 @@
       },
       "remote": {
         "title": "Fernzugriffsverbindung",
-        "description": "Geben Sie Ihre Evon Smart Home Fernzugriffsdaten ein. Die Engine-ID finden Sie in Ihren Evon-Systemeinstellungen oder der Dokumentation.",
+        "description": "Geben Sie Ihre Fernzugriffsdaten für Evon Smart Home ein. Die Engine-ID finden Sie in Ihren Evon-Systemeinstellungen oder der Dokumentation.",
         "data": {
           "engine_id": "Engine-ID",
           "username": "Benutzername",
           "password": "Passwort"
         },
         "data_description": {
-          "engine_id": "Ihre eindeutige Evon Smart Home Systemkennung (z.B. 123456)"
+          "engine_id": "Die eindeutige Kennung Ihres Evon-Smart-Home-Systems (z.B. 123456)"
         }
       },
       "reauth_confirm": {
         "title": "Evon Smart Home erneut authentifizieren",
-        "description": "Die Anmeldedaten für Ihr Evon Smart Home System sind nicht mehr gültig. Bitte geben Sie Ihre aktualisierten Anmeldedaten ein.",
+        "description": "Die Anmeldedaten für Ihr Evon-Smart-Home-System sind nicht mehr gültig. Bitte geben Sie Ihre aktualisierten Anmeldedaten ein.",
         "data": {
           "username": "Benutzername",
           "password": "Passwort"
@@ -351,12 +396,12 @@
       },
       "reconfigure": {
         "title": "Evon Smart Home neu konfigurieren",
-        "description": "Aktuelle Verbindung: **{current_connection}**\n\nSie können zwischen lokaler und Fernzugriff-Verbindung wechseln oder Ihre Zugangsdaten aktualisieren.",
+        "description": "Aktuelle Verbindung: **{current_connection}**\n\nSie können zwischen lokaler Verbindung und Fernzugriff wechseln oder Ihre Zugangsdaten aktualisieren.",
         "data": {
           "connection_type": "Verbindungstyp"
         },
         "data_description": {
-          "connection_type": "**Lokales Netzwerk** wird für schnellere Reaktionszeiten empfohlen. Verwenden Sie **Fernzugriff** wenn Sie sich von außerhalb Ihres Heimnetzwerks verbinden."
+          "connection_type": "**Lokales Netzwerk** wird für schnellere Reaktionszeiten empfohlen. Verwenden Sie **Fernzugriff**, wenn Sie sich von außerhalb Ihres Heimnetzwerks verbinden."
         }
       },
       "reconfigure_local": {
@@ -381,8 +426,9 @@
     "error": {
       "cannot_connect": "Verbindung zu Evon Smart Home fehlgeschlagen",
       "invalid_auth": "Ungültiger Benutzername oder Passwort",
+      "rate_limited": "Zu viele Anmeldeversuche. Bitte warten Sie eine Minute und versuchen Sie es erneut.",
       "invalid_host": "Ungültige Host-URL. Bitte geben Sie eine gültige IP-Adresse oder einen Hostnamen ein.",
-      "invalid_engine_id": "Ungültige Engine-ID. Muss 4-12 alphanumerische Zeichen sein.",
+      "invalid_engine_id": "Ungültige Engine-ID. Muss aus 4–12 alphanumerischen Zeichen bestehen.",
       "invalid_username": "Benutzername darf nicht leer sein.",
       "invalid_password": "Passwort darf nicht leer sein.",
       "unknown": "Unerwarteter Fehler"
@@ -396,14 +442,14 @@
   "options": {
     "step": {
       "init": {
-        "title": "Evon Smart Home Einstellungen",
+        "title": "Evon-Smart-Home-Einstellungen",
         "description": "Um Zugangsdaten zu ändern, verwenden Sie **Neu konfigurieren** im Integrationsmenü.",
         "data": {
           "sync_areas": "Bereiche von Evon synchronisieren",
           "non_dimmable_lights": "Nicht dimmbare Leuchten"
         },
         "data_description": {
-          "sync_areas": "Geräte automatisch Home Assistant Bereichen zuweisen, basierend auf ihrer Raumzuordnung im Evon-System. Hinweis: Das Ändern dieser Option lädt die Integration neu.",
+          "sync_areas": "Geräte automatisch Home-Assistant-Bereichen zuweisen, basierend auf ihrer Raumzuordnung im Evon-System. Hinweis: Das Ändern dieser Option lädt die Integration neu.",
           "non_dimmable_lights": "Wählen Sie Leuchten, die nur als Ein/Aus behandelt werden sollen (keine Dimmung). Nützlich für LED-Streifen, die über PWM-Dimmer angeschlossen sind und volle Leistung benötigen. Hinweis: Das Ändern dieser Option lädt die Integration neu."
         },
         "sections": {
@@ -413,7 +459,7 @@
               "door_open_seconds": "Türöffner-Impuls (Sekunden)"
             },
             "data_description": {
-              "door_open_seconds": "Wie lange der Türöffner aktiviert wird, wenn eine Tür-öffnen-Schaltfläche gedrückt wird. Bereich: 1–30 Sekunden."
+              "door_open_seconds": "Wie lange der Türöffner aktiviert wird, wenn eine „Tür öffnen“-Schaltfläche gedrückt wird. Bereich: 1–30 Sekunden."
             }
           },
           "connection": {
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "{name} konnte nicht gesteuert werden: {error}"
+    },
+    "service_failed": {
+      "message": "Aktion fehlgeschlagen: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} ist keine Evon-Kamera"
+    },
+    "camera_not_found": {
+      "message": "Kamera-Entität für den Aufnahmeschalter {entity_id} nicht gefunden"
+    },
+    "scene_failed": {
+      "message": "Szene {name} konnte nicht ausgeführt werden: {error}"
+    },
+    "identify_failed": {
+      "message": "Licht {name} konnte nicht identifiziert werden: {error}"
+    },
+    "open_door_failed": {
+      "message": "Tür {name} konnte nicht geöffnet werden: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Heizkörper {name}: Einschalten noch nicht bestätigt. Versuchen Sie in einigen Sekunden erneut, ihn auszuschalten."
+    },
+    "recording_low_disk": {
+      "message": "Nicht genügend freier Speicherplatz für die Aufnahme (benötigt: {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Aufnahme fehlgeschlagen: Die Pakete PyAV/Pillow sind in dieser Home-Assistant-Umgebung nicht verfügbar. Sie sind normalerweise in HA Core enthalten; installieren Sie sie mit 'pip install PyAV Pillow' in der Python-Umgebung von HA."
+    },
+    "recording_no_frames": {
+      "message": "Keine gültigen Bilder für die Aufnahme gefunden"
     }
   }
 }

@@ -37,7 +37,7 @@
       }
     },
     "all_lights_off": {
-      "name": "Všechna světla zhasnout",
+      "name": "Zhasnout všechna světla",
       "description": "Vypnout všechna Evon světla najednou."
     },
     "all_blinds_close": {
@@ -88,7 +88,7 @@
   "issues": {
     "connection_failed": {
       "title": "Připojení k Evon Smart Home selhalo",
-      "description": "Integrace se nepodařilo připojit k vašemu Evon Smart Home systému {failures} krát za sebou.\n\nPoslední chyba: {error}\n\nProsím zkontrolujte:\n- Váš Evon systém je zapnutý a připojený k síti\n- URL hostitele v konfiguraci integrace je správná\n- Vaše síť umožňuje připojení k Evon systému\n\nIntegrace se automaticky obnoví, jakmile bude připojení obnoveno."
+      "description": "Integraci se nepodařilo připojit k vašemu Evon Smart Home systému {failures}krát za sebou.\n\nPoslední chyba: {error}\n\nProsím zkontrolujte:\n- Váš Evon systém je zapnutý a připojený k síti\n- URL hostitele v konfiguraci integrace je správná\n- Vaše síť umožňuje připojení k Evon systému\n\nIntegrace se automaticky obnoví, jakmile bude připojení obnoveno."
     },
     "stale_entities_cleaned": {
       "title": "Zastaralé entity odstraněny",
@@ -114,11 +114,7 @@
     },
     "websocket_disconnected": {
       "title": "Evon WebSocket odpojen",
-      "description": "Připojení WebSocket k vašemu systému Evon bylo ztraceno. Aktualizace v reálném čase jsou dočasně nedostupné a integrace používá HTTP polling jako záložní řešení.\n\nPřipojení se automaticky obnoví, jakmile bude dostupné. Pokud problém přetrvává, zkuste zavolat službu `evon.reconnect_websocket`."
-    },
-    "config_migration_failed": {
-      "title": "Migrace konfigurace Evon selhala",
-      "description": "Vaše konfigurace Evon Smart Home byla vytvořena s novější verzí integrace (verze {current_version}) a nelze ji použít s aktuální verzí (podporuje až verzi {supported_version}).\n\nProsím aktualizujte Evon Smart Home integraci na nejnovější verzi, nebo odeberte a znovu přidejte integraci."
+      "description": "Připojení WebSocket k vašemu systému Evon bylo ztraceno. Aktualizace v reálném čase jsou dočasně nedostupné a integrace používá HTTP dotazování jako záložní řešení.\n\nPřipojení se automaticky obnoví, jakmile bude dostupné. Pokud problém přetrvává, zkuste zavolat službu `evon.reconnect_websocket`."
     }
   },
   "entity": {
@@ -205,7 +201,7 @@
         "name": "Energie tento měsíc"
       },
       "websocket_status": {
-        "name": "WebSocket stav",
+        "name": "Stav WebSocketu",
         "state": {
           "connected": "Připojeno",
           "disconnected": "Odpojeno",
@@ -213,7 +209,7 @@
         }
       },
       "websocket_latency": {
-        "name": "WebSocket latence"
+        "name": "Latence WebSocketu"
       },
       "weather_temperature": {
         "name": "Teplota"
@@ -259,6 +255,45 @@
       },
       "weather_last_rain_in_days": {
         "name": "Dny od deště"
+      },
+      "power": {
+        "name": "Výkon"
+      },
+      "energy": {
+        "name": "Energie celkem"
+      },
+      "energy_24h": {
+        "name": "Energie (klouzavých 24 h)"
+      },
+      "voltage_l1": {
+        "name": "Napětí L1"
+      },
+      "voltage_l2": {
+        "name": "Napětí L2"
+      },
+      "voltage_l3": {
+        "name": "Napětí L3"
+      },
+      "current_l1": {
+        "name": "Proud L1"
+      },
+      "current_l2": {
+        "name": "Proud L2"
+      },
+      "current_l3": {
+        "name": "Proud L3"
+      },
+      "frequency": {
+        "name": "Frekvence"
+      },
+      "feed_in_energy": {
+        "name": "Energie dodaná do sítě celkem"
+      },
+      "co2": {
+        "name": "CO2"
+      },
+      "humidity": {
+        "name": "Vlhkost"
       }
     },
     "select": {
@@ -278,6 +313,16 @@
           "work": "Práce"
         }
       }
+    },
+    "image": {
+      "snapshot": {
+        "name": "Snímek {index}"
+      }
+    }
+  },
+  "device": {
+    "door_snapshots": {
+      "name": "{door} – snímky"
     }
   },
   "selector": {
@@ -317,7 +362,7 @@
           "connection_type": "Typ připojení"
         },
         "data_description": {
-          "connection_type": "**Lokální síť** je doporučena pro rychlejší odezvu a lepší spolehlivost. Použijte **Vzdálený přístup** pouze při připojování z vnější domácí sítě."
+          "connection_type": "**Lokální síť** je doporučena pro rychlejší odezvu a lepší spolehlivost. Použijte **Vzdálený přístup** pouze při připojování mimo domácí síť."
         }
       },
       "local": {
@@ -356,7 +401,7 @@
           "connection_type": "Typ připojení"
         },
         "data_description": {
-          "connection_type": "**Lokální síť** je doporučena pro rychlejší odezvu. Použijte **Vzdálený přístup** při připojování z vnější domácí sítě."
+          "connection_type": "**Lokální síť** je doporučena pro rychlejší odezvu. Použijte **Vzdálený přístup** při připojování mimo domácí síť."
         }
       },
       "reconfigure_local": {
@@ -381,7 +426,8 @@
     "error": {
       "cannot_connect": "Nepodařilo se připojit k Evon Smart Home",
       "invalid_auth": "Neplatné uživatelské jméno nebo heslo",
-      "invalid_host": "Neplatná URL hostitele. Prosím zadejte platnou IP adresu nebo hostname.",
+      "rate_limited": "Příliš mnoho pokusů o přihlášení. Počkejte prosím minutu a zkuste to znovu.",
+      "invalid_host": "Neplatná URL hostitele. Prosím zadejte platnou IP adresu nebo název hostitele.",
       "invalid_engine_id": "Neplatné Engine ID. Musí obsahovat 4-12 alfanumerických znaků.",
       "invalid_username": "Uživatelské jméno nesmí být prázdné.",
       "invalid_password": "Heslo nesmí být prázdné.",
@@ -404,7 +450,7 @@
         },
         "data_description": {
           "sync_areas": "Automaticky přiřadit zařízení do Home Assistant oblastí na základě jejich přiřazení místnosti v Evon systému. Poznámka: Změna této možnosti znovu načte integraci.",
-          "non_dimmable_lights": "Vyberte světla, která by měla být považována za zapnuto/vypnuto pouze (bez stmívání). Užitečné pro LED pásky připojené přes PWM stmívače, které potřebují plný výkon. Poznámka: Změna této možnosti znovu načte integraci."
+          "non_dimmable_lights": "Vyberte světla, která by měla být ovládána pouze zapnutím/vypnutím (bez stmívání). Užitečné pro LED pásky připojené přes PWM stmívače, které potřebují plný výkon. Poznámka: Změna této možnosti znovu načte integraci."
         },
         "sections": {
           "doors": {
@@ -428,7 +474,7 @@
             }
           },
           "buttons": {
-            "name": "Fyzické tlačítka",
+            "name": "Fyzická tlačítka",
             "data": {
               "button_double_click_delay": "Zpoždění dvojkliku (sekundy)"
             },
@@ -443,12 +489,12 @@
               "recording_output_format": "Formát výstupu nahrávání"
             },
             "data_description": {
-              "max_recording_duration": "Maximální délka nahrávání kamery v sekundách (30-3600). Zabraňuje zapomenutým nahrávání zaplnit diskový prostor.",
+              "max_recording_duration": "Maximální délka nahrávání kamery v sekundách (30-3600). Zabraňuje tomu, aby zapomenutá nahrávání zaplnila disk.",
               "recording_output_format": "Zvolte, zda uložit pouze MP4 video, nebo také ponechat jednotlivé JPEG snímky."
             }
           },
           "debug": {
-            "name": "Ladící protokolování",
+            "name": "Ladicí protokolování",
             "description": "Zapnout podrobné protokolování pro řešení problémů.",
             "data": {
               "debug_api": "API",
@@ -456,9 +502,9 @@
               "debug_coordinator": "Koordinátor"
             },
             "data_description": {
-              "debug_api": "Zapnout ladící protokolování pro HTTP API požadavky a odpovědi. Užitečné pro řešení problémů s připojením nebo autentizací.",
-              "debug_websocket": "Zapnout ladící protokolování pro WebSocket zprávy. Užitečné pro řešení problémů s aktualizacemi v reálném čase.",
-              "debug_coordinator": "Zapnout ladící protokolování pro data coordinator. Užitečné pro řešení problémů se zpracováním dat a aktualizacemi entit."
+              "debug_api": "Zapnout ladicí protokolování pro HTTP API požadavky a odpovědi. Užitečné pro řešení problémů s připojením nebo autentizací.",
+              "debug_websocket": "Zapnout ladicí protokolování pro WebSocket zprávy. Užitečné pro řešení problémů s aktualizacemi v reálném čase.",
+              "debug_coordinator": "Zapnout ladicí protokolování pro datový koordinátor. Užitečné pro řešení problémů se zpracováním dat a aktualizacemi entit."
             }
           },
           "weather": {
@@ -474,6 +520,41 @@
           }
         }
       }
+    }
+  },
+  "exceptions": {
+    "command_failed": {
+      "message": "Nepodařilo se ovládat {name}: {error}"
+    },
+    "service_failed": {
+      "message": "Volání služby selhalo: {error}"
+    },
+    "not_evon_camera": {
+      "message": "{entity_id} není kamera Evon"
+    },
+    "camera_not_found": {
+      "message": "Entita kamery pro přepínač nahrávání {entity_id} nebyla nalezena"
+    },
+    "scene_failed": {
+      "message": "Nepodařilo se spustit scénu {name}: {error}"
+    },
+    "identify_failed": {
+      "message": "Nepodařilo se identifikovat světlo {name}: {error}"
+    },
+    "open_door_failed": {
+      "message": "Nepodařilo se otevřít dveře {name}: {error}"
+    },
+    "radiator_turn_on_unconfirmed": {
+      "message": "Radiátor {name}: zapnutí ještě nebylo potvrzeno, zkuste jej za několik sekund vypnout znovu"
+    },
+    "recording_low_disk": {
+      "message": "Nedostatek volného místa na disku pro nahrávání (potřeba {required_mb} MB)"
+    },
+    "recording_libraries_missing": {
+      "message": "Nahrávání selhalo: balíčky PyAV/Pillow nejsou v tomto prostředí Home Assistant dostupné. Běžně jsou součástí HA Core; nainstalujte je příkazem 'pip install PyAV Pillow' v prostředí Pythonu HA."
+    },
+    "recording_no_frames": {
+      "message": "Pro nahrávání nebyly nalezeny žádné platné snímky"
     }
   }
 }

@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from homeassistant.components.climate import (
+    ATTR_HVAC_MODE,
     ClimateEntity,
     ClimateEntityFeature,
     HVACAction,
@@ -38,6 +39,10 @@ _LOGGER = logging.getLogger(__name__)
 
 # Preset modes list
 PRESET_MODES = [CLIMATE_PRESET_COMFORT, CLIMATE_PRESET_ECO, CLIMATE_PRESET_AWAY]
+
+# Half the 0.1 °C step the API sends: a reported target within this distance of
+# the commanded value confirms it (absorbs float noise in the controller's reply).
+TEMPERATURE_CONFIRM_TOLERANCE = 0.05
 
 
 async def async_setup_entry(
@@ -72,11 +77,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
 
     _attr_icon = "mdi:thermostat"
     _entity_type = ENTITY_TYPE_CLIMATES
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
-    current_temperature = EntityData("current_temperature")
-    min_temp = EntityData("min_temp", default=DEFAULT_MIN_TEMP)
-    max_temp = EntityData("max_temp", default=DEFAULT_MAX_TEMP)
+    native_current_temperature = EntityData("current_temperature")
     _attr_supported_features = ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.PRESET_MODE
     _attr_preset_modes = PRESET_MODES
     # TURN_ON/TURN_OFF flags intentionally omitted — Evon climate cannot be turned
@@ -84,7 +87,6 @@ class EvonClimate(EvonEntity, ClimateEntity):
     # target vs current temperature. HVACMode.OFF maps to freeze protection mode
     # (a low target temp), not a real power off. Without the flags, HA correctly
     # won't offer climate.turn_on/turn_off/toggle services for this entity.
-    _enable_turn_on_off_backwards_compat = False
 
     def __init__(
         self,
@@ -114,7 +116,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
     def hvac_modes(self) -> list[HVACMode]:
         """Return the list of available HVAC modes."""
         data = self._get_data()
-        if data and data.get("cooling_enabled"):
+        # COOL is also listed while the room reports CoolingMode (it mirrors the
+        # global season), so the hvac_mode the entity reports is always offered.
+        if data and (data.get("cooling_enabled") or data.get("is_cooling")):
             return [HVACMode.HEAT, HVACMode.COOL, HVACMode.OFF]
         return [HVACMode.HEAT, HVACMode.OFF]
 
@@ -170,7 +174,25 @@ class EvonClimate(EvonEntity, ClimateEntity):
     current_humidity = EntityData("humidity", transform=lambda v: int(v) if v is not None else None)
 
     @property
-    def target_temperature(self) -> float | None:
+    def min_temp(self) -> float:
+        """Return the minimum settable temperature.
+
+        Never None: HA's range check and the clamp in async_set_temperature compare
+        against it, so a climate whose data is missing falls back to the default.
+        """
+        data = self._get_data()
+        value = data.get("min_temp") if data else None
+        return DEFAULT_MIN_TEMP if value is None else value
+
+    @property
+    def max_temp(self) -> float:
+        """Return the maximum settable temperature (never None, see min_temp)."""
+        data = self._get_data()
+        value = data.get("max_temp") if data else None
+        return DEFAULT_MAX_TEMP if value is None else value
+
+    @property
+    def native_target_temperature(self) -> float | None:
         """Return the target temperature.
 
         Note: Evon may store temperatures outside the device's min/max range
@@ -259,18 +281,20 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 # distinction is controlled by the global Season Mode (per-system),
                 # not per-room HVAC mode. Setting to non-OFF restores comfort preset.
                 await self._api.set_climate_comfort_mode(self._instance_id)
-        except EvonApiError:
-            self._optimistic_hvac_mode = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
-            raise
+        except EvonApiError as err:
+            self._rollback_optimistic_state()
+            raise self._command_error(err) from err
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires
         # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.
         self._schedule_post_command_recheck(recheck_snapshot, device_reported_target=device_reported_target)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set new target temperature."""
+        """Set new target temperature (and the HVAC mode first, if one is passed)."""
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            # climate.set_temperature forwards an optional hvac_mode; HA applies the
+            # mode before the temperature.
+            await self.async_set_hvac_mode(hvac_mode)
         # Capture WS-liveness BEFORE the command await: a confirmation can
         # land mid-flight, and the snapshot comparison in
         # _schedule_post_command_recheck must not mistake it for silence.
@@ -279,6 +303,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
             temperature = kwargs[ATTR_TEMPERATURE]
             # Clamp temperature to device min/max range
             temperature = max(self.min_temp, min(self.max_temp, float(temperature)))
+            # The API sends the value rounded to 0.1 °C; keep the optimistic value
+            # identical so the device's report can confirm it.
+            temperature = round(temperature, 1)
             # Set optimistic value immediately to prevent UI flicker
             self._optimistic_target_temp = temperature
             self._set_optimistic_timestamp()
@@ -286,11 +313,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
 
             try:
                 await self._api.set_climate_temperature(self._instance_id, temperature)
-            except EvonApiError:
-                self._optimistic_target_temp = None
-                self._optimistic_state_set_at = None
-                self.async_write_ha_state()
-                raise
+            except EvonApiError as err:
+                self._rollback_optimistic_state()
+                raise self._command_error(err) from err
             # WS normally pushes the state change within ~0.8s.
             # Schedule a fallback recheck — if WS doesn't push, the recheck fires
             # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.
@@ -323,11 +348,9 @@ class EvonClimate(EvonEntity, ClimateEntity):
                 self._optimistic_state_set_at = None
                 self.async_write_ha_state()
                 return
-        except EvonApiError:
-            self._optimistic_preset = None
-            self._optimistic_state_set_at = None
-            self.async_write_ha_state()
-            raise
+        except EvonApiError as err:
+            self._rollback_optimistic_state()
+            raise self._command_error(err) from err
         # WS normally pushes the state change within ~0.8s.
         # Schedule a fallback recheck — if WS doesn't push, the recheck fires
         # after POST_COMMAND_QUIESCE_PERIOD as a self-healing safety net.
@@ -372,7 +395,10 @@ class EvonClimate(EvonEntity, ClimateEntity):
 
             if self._optimistic_target_temp is not None:
                 actual_temp = data.get("target_temperature")
-                if actual_temp == self._optimistic_target_temp:
+                if (
+                    isinstance(actual_temp, int | float)
+                    and abs(actual_temp - self._optimistic_target_temp) < TEMPERATURE_CONFIRM_TOLERANCE
+                ):
                     self._optimistic_target_temp = None
                 else:
                     all_cleared = False

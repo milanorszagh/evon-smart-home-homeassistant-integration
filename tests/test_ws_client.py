@@ -1,7 +1,6 @@
 """Tests for the WebSocket client."""
 
 import asyncio
-import contextlib
 import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -186,10 +185,10 @@ class TestWsMappings:
     def test_build_subscription_list(self):
         """Test building subscription list from instances."""
         instances = [
-            {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim"},
-            {"ID": "Blind1", "ClassName": "SmartCOM.Blind.Blind"},
-            {"ID": "Climate1", "ClassName": "SmartCOM.Clima.ClimateControl"},
-            {"ID": "Unknown1", "ClassName": "Unknown.Class"},
+            {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim", "Name": "Named"},
+            {"ID": "Blind1", "ClassName": "SmartCOM.Blind.Blind", "Name": "Named"},
+            {"ID": "Climate1", "ClassName": "SmartCOM.Clima.ClimateControl", "Name": "Named"},
+            {"ID": "Unknown1", "ClassName": "Unknown.Class", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -516,6 +515,32 @@ class TestWsClientSubscriptionResilience:
 
         client._send_request = AsyncMock(side_effect=Exception("timeout"))
         assert await client._do_subscribe([{"Instanceid": "L", "Properties": []}]) is False
+
+    async def test_values_before_the_subscribe_reply_are_initial_values(self):
+        """RegisterValuesChanged(getInitialValues=True): the controller pushes the current
+        values before it answers (journal 2026-11-15 03:50:21); those are marked (COORD-2)."""
+        seen = []
+        client = self._make_client()
+        client._on_values_changed = lambda iid, props: seen.append((iid, client.receiving_initial_values))
+        table = {"table": {"SC1_M01.Input1.IsOn": {"value": {"Value": False}}}}
+
+        async def reply_after_snapshot(*_args, **_kwargs):
+            client._handle_values_changed([table])
+
+        client._send_request = AsyncMock(side_effect=reply_after_snapshot)
+        assert client.receiving_initial_values is False
+        await client._do_subscribe([{"Instanceid": "SC1_M01.Input1", "Properties": ["IsOn"]}])
+        client._handle_values_changed([table])
+
+        assert seen == [("SC1_M01.Input1", True), ("SC1_M01.Input1", False)]
+
+    async def test_failed_subscribe_clears_the_initial_values_flag(self):
+        client = self._make_client()
+        client._send_request = AsyncMock(side_effect=Exception("timeout"))
+
+        await client._do_subscribe([{"Instanceid": "L", "Properties": []}])
+
+        assert client.receiving_initial_values is False
 
     async def test_resubscribe_retries_after_failure(self):
         """A failed resubscribe is retried rather than leaving the client deaf."""
@@ -1058,9 +1083,20 @@ class TestWebSocketControlFindings:
         The method name is appended to the instance ID with a dot, and params
         is the second element of the args array.
         """
-        # This is tested implicitly by the ws_client.call_method implementation
-        # which uses f"{instance_id}.{method}" format
-        pass
+        client, sock = _connected_client()
+
+        async def run():
+            task = asyncio.create_task(client.call_method("SC1_M09.Blind2", "Open"))
+            await asyncio.sleep(0)
+            frame = json.loads(sock.send_str.await_args.args[0])
+            _reply(client, frame["request"]["sequenceId"], None)
+            assert await task is True
+            return frame
+
+        frame = asyncio.run(run())
+        assert frame["methodName"] == "CallWithReturn"
+        assert frame["request"]["methodName"] == "CallMethod"
+        assert frame["request"]["args"] == ["SC1_M09.Blind2.Open", []]
 
     def test_setvalue_on_blind_position_does_not_work(self):
         """TRAP: SetValue on blind Position updates UI but hardware doesn't move.
@@ -1245,17 +1281,11 @@ class TestClimateWebSocketControl:
         - Heating: away=2, eco=3, comfort=4
         - Cooling: away=5, eco=6, comfort=7
         """
-        # Document that ModeSaved values differ by season
-        heating_presets = {"away": 2, "eco": 3, "comfort": 4}
-        cooling_presets = {"away": 5, "eco": 6, "comfort": 7}
+        # The production tables climate.py reads ModeSaved/MainState through.
+        from custom_components.evon.const import EVON_PRESET_COOLING, EVON_PRESET_HEATING
 
-        # Verify correct values
-        assert heating_presets["away"] == 2
-        assert heating_presets["eco"] == 3
-        assert heating_presets["comfort"] == 4
-        assert cooling_presets["away"] == 5
-        assert cooling_presets["eco"] == 6
-        assert cooling_presets["comfort"] == 7
+        assert EVON_PRESET_HEATING == {2: "away", 3: "eco", 4: "comfort"}
+        assert EVON_PRESET_COOLING == {5: "away", 6: "eco", 7: "comfort"}
 
     def test_global_preset_methods_on_base_thermostat(self):
         """Document global preset methods on Base.ehThermostat.
@@ -1265,11 +1295,28 @@ class TestClimateWebSocketControl:
         - Base.ehThermostat.AllNightMode([]) - all to eco
         - Base.ehThermostat.AllFreezeMode([]) - all to away
 
-        These are not mapped in the integration as we use individual thermostat control.
+        They have no WS mapping, so EvonApi.all_climate_* send them over HTTP.
         """
-        # These methods exist on Base.ehThermostat, not individual climate controls
-        # Document for reference but not implemented in WsControlMapping
-        pass
+        from custom_components.evon.api import EvonApi
+
+        api = EvonApi(host="http://192.168.1.100", username="u", password="p")
+        api._request = AsyncMock(return_value={})
+        mock_ws = MagicMock()
+        mock_ws.is_connected = True
+        mock_ws.call_method = AsyncMock(return_value=False)
+        api.set_ws_client(mock_ws)
+
+        async def run():
+            await api.all_climate_comfort()
+            await api.all_climate_eco()
+            await api.all_climate_away()
+
+        asyncio.run(run())
+        assert [c.args[:2] for c in api._request.await_args_list] == [
+            ("POST", "/instances/Base.ehThermostat/AllDayMode"),
+            ("POST", "/instances/Base.ehThermostat/AllNightMode"),
+            ("POST", "/instances/Base.ehThermostat/AllFreezeMode"),
+        ]
 
 
 class TestNewFeatures:
@@ -1394,10 +1441,10 @@ class TestNewFeatures:
     def test_build_subscription_list_includes_new_types(self):
         """Test building subscription list with new device types."""
         instances = [
-            {"ID": "Door1", "ClassName": "Security.Door"},
-            {"ID": "Intercom1", "ClassName": "Security.Intercom.2N.Intercom2N"},
-            {"ID": "LightGroup1", "ClassName": "SmartCOM.Light.LightGroup"},
-            {"ID": "BlindGroup1", "ClassName": "SmartCOM.Blind.BlindGroup"},
+            {"ID": "Door1", "ClassName": "Security.Door", "Name": "Named"},
+            {"ID": "Intercom1", "ClassName": "Security.Intercom.2N.Intercom2N", "Name": "Named"},
+            {"ID": "LightGroup1", "ClassName": "SmartCOM.Light.LightGroup", "Name": "Named"},
+            {"ID": "BlindGroup1", "ClassName": "SmartCOM.Blind.BlindGroup", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -1448,7 +1495,7 @@ class TestNewFeatures:
     def test_build_subscription_list_includes_cameras(self):
         """Test building subscription list includes cameras."""
         instances = [
-            {"ID": "Intercom2N1000.Cam", "ClassName": "Security.Intercom.2N.Intercom2NCam"},
+            {"ID": "Intercom2N1000.Cam", "ClassName": "Security.Intercom.2N.Intercom2NCam", "Name": "Named"},
         ]
         subs = build_subscription_list(instances)
 
@@ -2069,47 +2116,6 @@ class TestWsClientConnectionState:
             client._get_valid_session()
 
 
-class TestWsReconnectDelay:
-    """Tests for WebSocket reconnect delay calculation."""
-
-    def test_calculate_reconnect_delay_within_bounds(self):
-        """Test reconnect delay is within expected bounds."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 10.0
-        max_delay = 60.0
-
-        # Run multiple times to test randomness
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            # Should be within ±25% of base (7.5 to 12.5)
-            assert 7.5 <= delay <= 12.5
-            # Should not exceed max
-            assert delay <= max_delay
-
-    def test_calculate_reconnect_delay_respects_max(self):
-        """Test reconnect delay doesn't exceed max."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 100.0
-        max_delay = 60.0
-
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            assert delay <= max_delay
-
-    def test_calculate_reconnect_delay_minimum_one_second(self):
-        """Test reconnect delay is at least 1 second."""
-        from custom_components.evon.ws_client import _calculate_reconnect_delay
-
-        base_delay = 0.5
-        max_delay = 60.0
-
-        for _ in range(100):
-            delay = _calculate_reconnect_delay(base_delay, max_delay)
-            assert delay >= 1.0
-
-
 class TestWsPendingRequestsLimit:
     """Tests for WebSocket pending requests limit."""
 
@@ -2213,10 +2219,17 @@ class TestWsReceiveTimeout:
         receive timeout would tear down and reconnect such systems every
         few minutes. Dead peers are detected by the aiohttp heartbeat.
         """
-        import inspect
+        from custom_components.evon import ws_client as ws_mod
 
-        source = inspect.getsource(EvonWsClient._handle_messages)
-        assert "asyncio.timeout" not in source
+        client, sock = _connected_client()
+        sock.receive = AsyncMock(return_value=_frame(aiohttp.WSMsgType.TEXT, '["Connected"]'))
+        with (
+            patch.object(ws_mod.asyncio, "timeout", side_effect=AssertionError("receive wrapped in a timeout")),
+            patch.object(ws_mod.asyncio, "wait_for", side_effect=AssertionError("receive wrapped in a timeout")),
+        ):
+            asyncio.run(client._handle_messages())
+        sock.receive.assert_awaited_once()
+        assert client.is_connected
 
     @pytest.mark.asyncio
     async def test_connect_passes_heartbeat_to_ws_connect(self):
@@ -2274,10 +2287,11 @@ class TestStaleRequestCleanup:
 
         client._cleanup_stale_requests()
 
-        # Stale request should be removed
+        # Stale request should be removed and failed
         assert 1 not in client._pending_requests
         assert 1 not in client._pending_request_times
         assert future_stale.done()
+        assert future_stale.exception() is not None
 
         # Fresh request should remain
         assert 2 in client._pending_requests
@@ -2296,10 +2310,13 @@ class TestStaleRequestCleanup:
         client._cleanup_stale_requests()
         assert len(client._pending_requests) == 0
 
-    async def test_cleanup_stale_requests_cancels_future(self):
-        """Test that cleaned up stale requests have their future cancelled."""
+    async def test_cleanup_stale_requests_fails_future_with_timeout(self):
+        """NET-2: a stale request is failed with EvonWsTimeoutError, not cancelled — a
+        cancel surfaces as CancelledError in the awaiting task, which `except Exception`
+        handlers (e.g. _do_subscribe) do not catch, killing the caller silently."""
         import time
 
+        from custom_components.evon.api import EvonWsTimeoutError
         from custom_components.evon.const import WS_DEFAULT_REQUEST_TIMEOUT
 
         client = EvonWsClient(
@@ -2318,7 +2335,57 @@ class TestStaleRequestCleanup:
         client._cleanup_stale_requests()
 
         assert future.done()
-        assert future.cancelled()
+        assert not future.cancelled()
+        assert isinstance(future.exception(), EvonWsTimeoutError)
+
+    @pytest.mark.asyncio
+    async def test_slow_subscribe_survives_frames_and_stale_cleanup(self):
+        """NET-2: a RegisterValuesChanged request may wait WS_SUBSCRIBE_REQUEST_TIMEOUT
+        (30 s). The stale cleanup that runs after every received frame must use that
+        request's own timeout, not 2 x the default (20 s), or it kills the subscribe."""
+        from custom_components.evon import ws_client as ws_mod
+        from custom_components.evon.const import WS_SUBSCRIBE_REQUEST_TIMEOUT
+
+        client, sock = _connected_client()
+        now = [1000.0]
+        with patch.object(ws_mod.time, "monotonic", side_effect=lambda: now[0]):
+            task = asyncio.create_task(client._do_subscribe([{"Instanceid": "L1", "Properties": ["IsOn"]}]))
+            await asyncio.sleep(0)
+            assert len(client._pending_requests) == 1
+            # 25 s later a frame arrives (an event for another instance) -> cleanup runs.
+            now[0] += WS_SUBSCRIBE_REQUEST_TIMEOUT - 5
+            client._cleanup_stale_requests()
+            assert len(client._pending_requests) == 1
+            seq = next(iter(client._pending_requests))
+            _reply(client, seq, None)
+            assert await task is True
+
+    @pytest.mark.asyncio
+    async def test_resubscribe_retries_when_cleanup_fails_a_subscribe(self):
+        """NET-2: even when the cleanup does fail a subscribe, _resubscribe must see an
+        ordinary failure and retry, not die with CancelledError."""
+        from custom_components.evon import ws_client as ws_mod
+
+        client, _sock = _connected_client()
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        now = [1000.0]
+        with (
+            patch.object(ws_mod.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(ws_mod, "WS_RESUBSCRIBE_RETRY_DELAY", 0),
+        ):
+            task = asyncio.create_task(client._resubscribe())
+            for _ in range(5):
+                await asyncio.sleep(0)
+            assert len(client._pending_requests) == 1
+            now[0] += 1000  # way past any timeout
+            client._cleanup_stale_requests()
+            for _ in range(5):
+                await asyncio.sleep(0)
+            # retried: a new request is pending; answer it
+            assert len(client._pending_requests) == 1
+            _reply(client, next(iter(client._pending_requests)), None)
+            await asyncio.wait_for(task, 1)
+        assert not task.cancelled()
 
     async def test_pending_request_times_tracked_in_callback(self):
         """Test that _pending_request_times is cleaned up when callback arrives."""
@@ -2344,11 +2411,11 @@ class TestStaleRequestCleanup:
 
     @pytest.mark.asyncio
     async def test_pending_request_times_cleared_on_disconnect(self):
-        """Test that _pending_request_times is cleared on disconnect."""
-        from custom_components.evon.api import EvonWsNotConnectedError
+        """disconnect() clears both pending maps and fails waiting requests with
+        EvonWsConnectionLostError (sent, maybe executed), never with
+        EvonWsNotConnectedError (which means "never sent", NET-1)."""
+        from custom_components.evon.api import EvonWsConnectionLostError, EvonWsNotConnectedError
 
-        # disconnect() calls set_exception(EvonWsNotConnectedError(...))
-        # which requires a real exception class (not a MagicMock)
         if not isinstance(EvonWsNotConnectedError, type):
             pytest.skip("Requires real homeassistant package")
 
@@ -2369,10 +2436,9 @@ class TestStaleRequestCleanup:
 
         assert len(client._pending_requests) == 0
         assert len(client._pending_request_times) == 0
-        # Retrieve the exception to prevent "Future exception was never retrieved" warning
         assert future.done()
-        with contextlib.suppress(Exception):
-            future.result()
+        assert isinstance(future.exception(), EvonWsConnectionLostError)
+        assert not isinstance(future.exception(), EvonWsNotConnectedError)
 
 
 class TestEnergyStatsFailureEscalation:
@@ -2630,36 +2696,146 @@ class TestFireAndForgetErrorHandling:
             await client._send_fire_and_forget("TestMethod", [])
 
 
-class TestWsLoginTimeout:
-    """Tests for WebSocket login timeout."""
+def _login_session(status=200, headers=None, raises=None):
+    response = MagicMock()
+    response.status = status
+    response.headers = headers or {}
+    context = MagicMock()
+    if raises is not None:
+        context.__aenter__ = AsyncMock(side_effect=raises)
+    else:
+        context.__aenter__ = AsyncMock(return_value=response)
+    context.__aexit__ = AsyncMock(return_value=False)
+    session = MagicMock()
+    session.closed = False
+    session.post = MagicMock(return_value=context)
+    return session
 
-    def test_login_has_timeout_parameter(self):
-        """Test that _login passes a timeout to session.post."""
-        import inspect
 
-        source = inspect.getsource(EvonWsClient._login)
-        # Should include timeout parameter in session.post call
-        assert "timeout=" in source
-        assert "DEFAULT_LOGIN_TIMEOUT" in source
+class TestWsLogin:
+    """The WebSocket's own HTTP login (decides whether the WS ever connects)."""
 
-    def test_default_login_timeout_imported(self):
-        """Test that DEFAULT_LOGIN_TIMEOUT is imported in ws_client."""
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "headers", "expected"),
+        [
+            (200, {"x-elocs-token": "tok"}, "tok"),
+            (302, {"x-elocs-token": "tok", "Location": "/"}, "tok"),  # redirect WITH token is a success
+            (302, {"Location": "/login.html"}, None),  # bad credentials
+            (302, {"Location": "/somewhere"}, None),  # redirect without token
+            (500, {"x-elocs-token": "tok"}, None),  # non-200
+            (200, {}, None),  # no token
+        ],
+        ids=["ok", "302-with-token", "302-to-login", "302-no-token", "500", "200-no-token"],
+    )
+    async def test_login_outcomes(self, status, headers, expected):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(status, headers)
+        client._session = session
+        assert await client._login() == expected
+        kwargs = session.post.call_args.kwargs
+        assert kwargs["allow_redirects"] is False
         from custom_components.evon.const import DEFAULT_LOGIN_TIMEOUT
 
-        assert isinstance(DEFAULT_LOGIN_TIMEOUT, (int, float))
-        assert DEFAULT_LOGIN_TIMEOUT > 0
+        assert kwargs["timeout"].total == DEFAULT_LOGIN_TIMEOUT
+
+    @pytest.mark.asyncio
+    async def test_login_client_error_returns_none(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(raises=aiohttp.ClientError("refused"))
+        assert await client._login() is None
+
+    @pytest.mark.asyncio
+    async def test_connect_without_token_returns_false(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(302, {"Location": "/login.html"})
+        assert await client.connect() is False
+        client._session.ws_connect.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_connect_after_stop_returns_false_without_login(self):
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._session = _login_session(200, {"x-elocs-token": "tok"})
+        await client.stop()
+        assert await client.connect() is False
+        client._session.post.assert_not_called()
+
+
+class TestWsConnectTimeout:
+    @pytest.mark.asyncio
+    async def test_hanging_ws_connect_gives_up(self):
+        """NET-17: a half-open TCP connect must not stall the reconnect loop for the
+        session default (300 s); connect() gives up after WS_CONNECT_TIMEOUT."""
+        from custom_components.evon import ws_client as ws_mod
+
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(200, {"x-elocs-token": "tok"})
+
+        async def hang(*_a, **_k):
+            await asyncio.sleep(10)
+
+        session.ws_connect = MagicMock(side_effect=hang)
+        client._session = session
+        with patch.object(ws_mod, "WS_CONNECT_TIMEOUT", 0.05):
+            assert await asyncio.wait_for(client.connect(), 2) is False
+        assert isinstance(session.ws_connect.call_args.kwargs["timeout"], aiohttp.ClientWSTimeout)
+
+    @pytest.mark.asyncio
+    async def test_connect_failure_logs_a_warning_without_traceback(self, caplog):
+        """NET-18: a failed reconnect (every few seconds during an outage) is a WARNING
+        without traceback; the traceback stays at DEBUG."""
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        session = _login_session(200, {"x-elocs-token": "tok"})
+        session.ws_connect = AsyncMock(side_effect=aiohttp.ClientConnectionError("refused"))
+        client._session = session
+        with caplog.at_level(logging.INFO, logger="custom_components.evon.ws_client"):
+            assert await client.connect() is False
+        records = [r for r in caplog.records if r.name == "custom_components.evon.ws_client"]
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+        warnings = [r for r in records if r.levelno == logging.WARNING]
+        assert warnings and all(r.exc_info is None for r in warnings)
 
 
 class TestResubscribeCopy:
-    """Tests for subscription list copy in _resubscribe."""
+    @pytest.mark.asyncio
+    async def test_resubscribe_sends_a_snapshot_of_the_subscriptions(self):
+        """A concurrent unsubscribe (which rebinds/prunes _subscriptions) must not
+        change the list already handed to the subscribe request."""
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        seen = []
 
-    def test_resubscribe_passes_copy_of_subscriptions(self):
-        """Test that _resubscribe passes a copy of subscriptions."""
-        import inspect
+        async def do_subscribe(subs):
+            seen.append(subs)
+            return True
 
-        source = inspect.getsource(EvonWsClient._resubscribe)
-        # Should use list() to copy
-        assert "list(self._subscriptions)" in source
+        client._do_subscribe = do_subscribe
+        await client._resubscribe()
+        assert seen[0] == [{"Instanceid": "L1", "Properties": ["IsOn"]}]
+        assert seen[0] is not client._subscriptions
+
+
+class TestUnsubscribeConnected:
+    @pytest.mark.asyncio
+    async def test_unsubscribe_sends_register_false(self):
+        client, _sock = _connected_client()
+        client._subscriptions = [{"Instanceid": "L1", "Properties": ["IsOn"]}, {"Instanceid": "L2", "Properties": []}]
+        client._send_request = AsyncMock(return_value=None)
+        await client.unsubscribe_instances(["L1"])
+        client._send_request.assert_awaited_once_with(
+            "RegisterValuesChanged", [False, [{"Instanceid": "L1", "Properties": []}], False, False]
+        )
+        assert [s["Instanceid"] for s in client._subscriptions] == ["L2"]
+
+    @pytest.mark.asyncio
+    async def test_unsubscribe_failure_is_logged_not_raised(self, caplog):
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        client, _sock = _connected_client()
+        client._send_request = AsyncMock(side_effect=EvonWsTimeoutError("t"))
+        with caplog.at_level(logging.ERROR):
+            await client.unsubscribe_instances(["L1"])
+        assert "Failed to unsubscribe" in caplog.text
 
 
 class TestWsClientMetrics:
@@ -2679,29 +2855,36 @@ class TestWsClientMetrics:
         assert client.avg_response_time_ms is None
         assert client.connection_uptime == 0.0
 
-    def test_connected_at_set_on_connect(self):
-        """connected_at should be set when connection established."""
-        client = EvonWsClient(
-            host="http://192.168.1.100",
-            username="user",
-            password="pass",
-        )
-        assert client._connected_at == 0.0
-        # Simulate connection
-        client._connected = True
-        client._connected_at = 100.0
-        assert client._connected_at == 100.0
+    @pytest.mark.asyncio
+    async def test_reconnect_count_and_uptime_through_run_loop(self):
+        """The first handshake is a connect, every later one a reconnect (driven through
+        the real _run_loop and handshake, not by setting the counters)."""
+        client = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+        connects = 0
 
-    def test_reconnect_count_increments(self):
-        """reconnect_count should increment on each reconnection."""
-        client = EvonWsClient(
-            host="http://192.168.1.100",
-            username="user",
-            password="pass",
-        )
-        client._reconnect_count = 0
-        client._reconnect_count += 1
-        assert client.reconnect_count == 1
+        async def fake_connect():
+            nonlocal connects
+            connects += 1
+            sock = MagicMock()
+            sock.closed = False
+            sock.close = AsyncMock()
+            frames = [_frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), _frame(aiohttp.WSMsgType.CLOSE, 1000)]
+            if connects >= 3:
+                client._running = False
+            sock.receive = AsyncMock(side_effect=frames)
+            client._ws = sock
+            return True
+
+        client.connect = fake_connect
+        with patch("custom_components.evon.ws_client.asyncio.sleep", AsyncMock()):
+            client._running = True
+            await asyncio.wait_for(client._run_loop(), 2)
+        if client._cleanup_task:
+            client._cleanup_task.cancel()
+
+        assert connects == 3
+        assert client.reconnect_count == 2
+        assert client._connected_at > 0
 
     def test_avg_response_time_none_when_empty(self):
         """avg_response_time_ms should be None when no responses tracked."""
@@ -2840,3 +3023,278 @@ class TestCallMethodChecked:
             await client.call_method_checked("Intercom2N1000", "SwitchOnFor", ["2"])
 
         client._send_request.assert_awaited_once_with("CallMethod", ["Intercom2N1000.SwitchOnFor", ["2"]])
+
+
+def _connected_client():
+    """A real EvonWsClient wired to a mock socket that records sent frames."""
+    client = EvonWsClient(host="http://192.168.1.100", username="user", password="pass")
+    sock = MagicMock()
+    sock.closed = False
+    sock.close = AsyncMock()
+    sock.send_str = AsyncMock()
+    client._ws = sock
+    client._connected = True
+    return client, sock
+
+
+def _reply(client, sequence_id, value):
+    client._handle_message(json.dumps(["Callback", {"sequenceId": sequence_id, "args": [value]}]))
+
+
+def _sent_frames(sock):
+    return [json.loads(c.args[0]) for c in sock.send_str.await_args_list]
+
+
+class TestSendRequestBody:
+    """The real _send_request: framing, sequencing, reply matching and cleanup."""
+
+    @pytest.mark.asyncio
+    async def test_frame_shape_and_increasing_sequence_ids(self):
+        client, sock = _connected_client()
+        client._sequence_id = 7
+
+        t1 = asyncio.create_task(client._send_request("CallMethod", ["X.Open", []]))
+        t2 = asyncio.create_task(client._send_request("SetValue", ["X.IsCool", True]))
+        await asyncio.sleep(0)
+        assert _sent_frames(sock) == [
+            {
+                "methodName": "CallWithReturn",
+                "request": {"args": ["X.Open", []], "methodName": "CallMethod", "sequenceId": 7},
+            },
+            {
+                "methodName": "CallWithReturn",
+                "request": {"args": ["X.IsCool", True], "methodName": "SetValue", "sequenceId": 8},
+            },
+        ]
+        # Replies are matched by sequence id, not by order of arrival.
+        _reply(client, 8, "b")
+        _reply(client, 7, "a")
+        assert await t1 == "a"
+        assert await t2 == "b"
+        assert client.requests_sent == 2
+        assert client.avg_response_time_ms is not None
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises_and_clears_pending(self):
+        from custom_components.evon.api import EvonWsTimeoutError
+
+        client, sock = _connected_client()
+        with pytest.raises(EvonWsTimeoutError, match="CallMethod"):
+            await client._send_request("CallMethod", ["X.Open", []], request_timeout=0.01)
+        sock.send_str.assert_awaited_once()
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_cancel_clears_pending(self):
+        client, _sock = _connected_client()
+        task = asyncio.create_task(client._send_request("CallMethod", ["X.Open", []]))
+        await asyncio.sleep(0)
+        assert len(client._pending_requests) == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+    @pytest.mark.asyncio
+    async def test_closed_socket_is_not_connected_and_sends_nothing(self):
+        client, sock = _connected_client()
+        sock.closed = True
+        with pytest.raises(EvonWsNotConnectedError):
+            await client._send_request("CallMethod", ["X.Open", []])
+        sock.send_str.assert_not_awaited()
+        assert client._pending_requests == {}
+
+    @pytest.mark.asyncio
+    async def test_send_failure_is_reported_as_not_connected(self):
+        """NET-10: when send_str itself raises, the frame never left, so the error must
+        be EvonWsNotConnectedError (callers may then safely use HTTP) and nothing stays
+        pending."""
+        client, sock = _connected_client()
+        sock.send_str.side_effect = aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+        with pytest.raises(EvonWsNotConnectedError):
+            await client._send_request("CallMethod", ["X.Open", []])
+        assert client._pending_requests == {}
+        assert client._pending_request_times == {}
+
+
+def _frame(msg_type, data=None):
+    msg = MagicMock()
+    msg.type = msg_type
+    msg.data = data
+    return msg
+
+
+def _client_receiving(*frames, on_connection_state=None):
+    client = EvonWsClient(
+        host="http://192.168.1.100",
+        username="user",
+        password="pass",
+        on_connection_state=on_connection_state,
+    )
+    sock = MagicMock()
+    sock.closed = False
+    sock.close = AsyncMock()
+    sock.receive = AsyncMock(side_effect=list(frames))
+    sock.exception = MagicMock(return_value=RuntimeError("boom"))
+    client._ws = sock
+    return client, sock
+
+
+class TestWaitForConnectedReal:
+    """The real Connected handshake (previously always mocked)."""
+
+    @pytest.mark.asyncio
+    async def test_connected_frame_marks_connected_and_notifies_once(self):
+        states = []
+        client, sock = _client_receiving(
+            _frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), on_connection_state=states.append
+        )
+        await client._wait_for_connected()
+        assert client._connected is True
+        assert client.is_connected
+        assert client._connected_at > 0
+        assert states == [True]
+        sock.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_raising_state_callback_keeps_the_connection(self):
+        """NET-9: a consumer bug in the state callback must not tear down a healthy
+        connection (disconnect() guards the same callback)."""
+
+        def bad_callback(_connected):
+            raise ValueError("consumer bug")
+
+        client, sock = _client_receiving(
+            _frame(aiohttp.WSMsgType.TEXT, '["Connected"]'), on_connection_state=bad_callback
+        )
+        await client._wait_for_connected()
+        assert client.is_connected
+        sock.close.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "frame",
+        [
+            _frame(aiohttp.WSMsgType.TEXT, '["Event", {}]'),
+            _frame(aiohttp.WSMsgType.ERROR, None),
+            _frame(aiohttp.WSMsgType.CLOSE, 1006),
+        ],
+        ids=["unexpected-first-frame", "error-frame", "close-frame"],
+    )
+    async def test_bad_first_frame_disconnects(self, frame):
+        states = []
+        client, sock = _client_receiving(frame, on_connection_state=states.append)
+        await client._wait_for_connected()
+        assert client._connected is False
+        assert client._ws is None
+        sock.close.assert_awaited_once()
+        assert states == []  # never reported connected
+
+    @pytest.mark.asyncio
+    async def test_handshake_timeout_disconnects(self):
+        client, sock = _client_receiving(TimeoutError())
+        await client._wait_for_connected()
+        assert client._connected is False
+        assert client._ws is None
+        sock.close.assert_awaited_once()
+
+
+class TestHandleMessagesDispatch:
+    """_handle_messages: TEXT frames are counted and dispatched, ERROR disconnects."""
+
+    @pytest.mark.asyncio
+    async def test_text_frame_is_counted_and_dispatched(self):
+        received = []
+        client, _sock = _client_receiving(
+            _frame(
+                aiohttp.WSMsgType.TEXT,
+                json.dumps(
+                    [
+                        "Event",
+                        {
+                            "methodName": "ValuesChanged",
+                            "args": [{"table": {"Light1.IsOn": {"value": {"Value": True}}}}],
+                        },
+                    ]
+                ),
+            )
+        )
+        client._connected = True
+        client._on_values_changed = lambda iid, props: received.append((iid, props))
+        await client._handle_messages()
+        assert client.messages_received == 1
+        assert received == [("Light1", {"IsOn": True})]
+        assert client.is_connected
+
+    @pytest.mark.asyncio
+    async def test_error_frame_disconnects(self):
+        states = []
+        client, sock = _client_receiving(_frame(aiohttp.WSMsgType.ERROR, None), on_connection_state=states.append)
+        client._connected = True
+        await client._handle_messages()
+        assert not client.is_connected
+        sock.close.assert_awaited_once()
+        assert states == [False]
+
+
+class TestValuesChangedMalformedEntries:
+    @pytest.mark.asyncio
+    async def test_malformed_entry_does_not_drop_valid_updates(self):
+        """NET-16: one bad entry (not a dict, or value null) must not lose the valid
+        updates for other instances in the same ValuesChanged table."""
+        received = {}
+        client = EvonWsClient(host="http://192.168.1.100", username="u", password="p")
+        client._on_values_changed = lambda iid, props: received.setdefault(iid, {}).update(props)
+        client._handle_values_changed(
+            [
+                {
+                    "table": {
+                        "Bad1.IsOn": "not-a-dict",
+                        "Bad2.IsOn": {"value": None},
+                        "Light1.IsOn": {"value": {"Value": True}},
+                        "Blind1.Position": {"value": {"Value": 40}},
+                    }
+                }
+            ]
+        )
+        assert received["Light1"] == {"IsOn": True}
+        assert received["Blind1"] == {"Position": 40}
+        assert "Bad1" not in received
+
+
+class TestSubscriptionListSkipsTemplates:
+    def test_unnamed_instances_are_not_subscribed(self):
+        """NET-11: unnamed instances are class templates (same rule as the poll's
+        select_instances_for_detail_fetch); subscribing them only bloats the
+        RegisterValuesChanged reply on a controller that works serially."""
+        subs = build_subscription_list(
+            [
+                {"ID": "Light1", "ClassName": "SmartCOM.Light.LightDim", "Name": "Kitchen"},
+                {"ID": "SmartCOM.Light.LightDim", "ClassName": "SmartCOM.Light.LightDim", "Name": ""},
+                {"ID": "Light2", "ClassName": "SmartCOM.Light.LightDim"},
+            ]
+        )
+        assert [s["Instanceid"] for s in subs] == ["Light1"]
+
+
+class TestCallMethodFireAndForgetReal:
+    @pytest.mark.asyncio
+    async def test_fire_and_forget_sends_and_waits_for_nothing(self):
+        """Climate presets send no MethodReturn: call_method(fire_and_forget=True)
+        returns True as soon as the frame is written and leaves nothing pending."""
+        client, sock = _connected_client()
+        assert await client.call_method("Climate1", "WriteDayMode", [], fire_and_forget=True) is True
+        frame = _sent_frames(sock)[0]
+        assert frame["request"]["methodName"] == "CallMethod"
+        assert frame["request"]["args"] == ["Climate1.WriteDayMode", []]
+        assert client._pending_requests == {}
+
+    @pytest.mark.asyncio
+    async def test_fire_and_forget_send_failure_returns_false(self):
+        client, sock = _connected_client()
+        sock.send_str.side_effect = aiohttp.ClientConnectionResetError("closing")
+        assert await client.call_method("Climate1", "WriteDayMode", [], fire_and_forget=True) is False

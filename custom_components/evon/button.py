@@ -137,7 +137,11 @@ class EvonSceneButton(EvonEntity, ButtonEntity):
         try:
             await self._api.execute_scene(self._instance_id)
         except EvonApiError as err:
-            raise HomeAssistantError(f"Failed to execute scene {self._device_name}: {err}") from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="scene_failed",
+                translation_placeholders={"name": self._device_name, "error": str(err)},
+            ) from err
         # Refresh coordinator to update any affected entities
         await self.coordinator.async_request_refresh()
 
@@ -192,7 +196,11 @@ class EvonIdentifyButton(EvonEntity, ButtonEntity):
                 await self._api.set_light_brightness(self._instance_id, original_brightness)
 
         except EvonApiError as err:
-            raise HomeAssistantError(f"Failed to identify light {self._device_name}: {err}") from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="identify_failed",
+                translation_placeholders={"name": self._device_name, "error": str(err)},
+            ) from err
 
 
 class EvonIntercomDoorButton(EvonEntity, ButtonEntity):
@@ -238,7 +246,11 @@ class EvonIntercomDoorButton(EvonEntity, ButtonEntity):
         try:
             await self._api.open_intercom_door(self._intercom_id, seconds)
         except EvonApiError as err:
-            raise HomeAssistantError(f"Failed to open door {self._device_name}: {err}") from err
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="open_door_failed",
+                translation_placeholders={"name": self._device_name, "error": str(err)},
+            ) from err
 
 
 class EvonSecurityDoorOpenButton(EvonIntercomDoorButton):

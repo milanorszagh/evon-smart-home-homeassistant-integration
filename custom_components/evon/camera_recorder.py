@@ -49,6 +49,7 @@ class RecordingState(enum.Enum):
     """Recording state machine."""
 
     IDLE = "idle"
+    STARTING = "starting"
     RECORDING = "recording"
     PROCESSING = "processing"
 
@@ -75,6 +76,13 @@ class EvonCameraRecorder:
         self._output_format: str = "mp4"
         self._recordings_cache: list[dict[str, str]] | None = None
         self._recordings_cache_time: float = 0.0
+        # Set when a recording was written: the next refresh rescans even inside
+        # the TTL, while the stale list stays visible until then (MEDIA-3).
+        self._recordings_cache_stale = False
+        self._stop_requested = False
+        # The running encode (state PROCESSING); a task of its own so that
+        # cancelling its caller cannot abort it half-way (MEDIA-6).
+        self._finalize_task: asyncio.Task[str | None] | None = None
 
     @property
     def state(self) -> RecordingState:
@@ -113,16 +121,44 @@ class EvonCameraRecorder:
             _LOGGER.warning("Recording already in progress for %s", self._camera.entity_id)
             return
 
-        free_bytes = await self._hass.async_add_executor_job(_free_disk_bytes, recordings_dir(self._hass))
+        # Claim the recorder before the first await: a second start (double click on
+        # the card, automation + user) must see a non-IDLE state, and a stop that
+        # arrives during the checks below must cancel this start (MEDIA-1).
+        self._state = RecordingState.STARTING
+        self._stop_requested = False
+        try:
+            free_bytes = await self._hass.async_add_executor_job(_free_disk_bytes, recordings_dir(self._hass))
+        except BaseException:
+            self._state = RecordingState.IDLE
+            raise
         if free_bytes is not None and free_bytes < MIN_RECORDING_FREE_DISK_BYTES:
+            self._state = RecordingState.IDLE
             _LOGGER.warning(
                 "Not starting recording for %s: only %d MB free in the recordings folder",
                 self._camera.entity_id,
                 free_bytes // 1_048_576,
             )
             raise HomeAssistantError(
-                f"Not enough free disk space to record (need {MIN_RECORDING_FREE_DISK_BYTES // 1_048_576} MB)"
+                translation_domain=DOMAIN,
+                translation_key="recording_low_disk",
+                translation_placeholders={"required_mb": str(MIN_RECORDING_FREE_DISK_BYTES // 1_048_576)},
             )
+
+        # Encoding happens only at the end; without PyAV/Pillow the whole recording
+        # would be buffered in memory and then thrown away (MEDIA-5).
+        try:
+            libraries_ok = await self._hass.async_add_executor_job(_recording_libraries_available)
+        except BaseException:
+            self._state = RecordingState.IDLE
+            raise
+        if not libraries_ok:
+            self._state = RecordingState.IDLE
+            raise _missing_libraries_error()
+
+        if self._stop_requested:
+            _LOGGER.debug("Recording for %s was stopped before it started", self._camera.entity_id)
+            self._state = RecordingState.IDLE
+            return
 
         if max_duration is not None:
             self._max_duration = max_duration
@@ -141,7 +177,12 @@ class EvonCameraRecorder:
             self._output_format,
         )
 
-        self._task = asyncio.create_task(self._recording_loop())
+        # A tracked background task (MEDIA-6): HA cancels it on shutdown, before
+        # EVENT_HOMEASSISTANT_STOP, whose listener then saves the recording
+        # (async_shutdown). The frames stay buffered when the loop is cancelled.
+        self._task = self._hass.async_create_background_task(
+            self._recording_loop(), name=f"evon_recording_{self._camera.entity_id}"
+        )
 
     async def async_stop(self) -> str | None:
         """Stop recording and encode to MP4.
@@ -149,6 +190,10 @@ class EvonCameraRecorder:
         Returns:
             Path to the recorded MP4 file, or None if recording failed.
         """
+        if self._state == RecordingState.STARTING:
+            # async_start() is still running its checks; make it give up.
+            self._stop_requested = True
+            return None
         if self._state != RecordingState.RECORDING:
             _LOGGER.debug("No recording in progress for %s", self._camera.entity_id)
             return None
@@ -159,7 +204,32 @@ class EvonCameraRecorder:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
 
-        return await self._finalize_recording()
+        path = await self._finalize_recording()
+        await self._async_refresh_after_finalize()
+        return path
+
+    async def async_shutdown(self) -> str | None:
+        """Finish the recording for a Home Assistant shutdown (MEDIA-6).
+
+        HA does not unload config entries at shutdown, so neither the entity
+        removal nor a user stop would save a running recording. Called from the
+        EVENT_HOMEASSISTANT_STOP listener (which time-boxes it):
+
+        - STARTING: the start gives up (like a stop during the start).
+        - RECORDING: stop and encode, like a user stop. HA has usually already
+          cancelled the capture loop; the buffered frames are kept.
+        - PROCESSING: wait for the encode that is already running.
+
+        Returns the path of the saved recording, or None.
+        """
+        if self._state == RecordingState.PROCESSING:
+            if self._finalize_task is None:
+                return None
+            return await asyncio.shield(self._finalize_task)
+        if self._state == RecordingState.IDLE:
+            return None
+        _LOGGER.info("Saving the active recording of %s before Home Assistant stops", self._camera.entity_id)
+        return await self.async_stop()
 
     async def _recording_loop(self) -> None:
         """Background task that captures frames."""
@@ -190,7 +260,9 @@ class EvonCameraRecorder:
                     await asyncio.sleep(_MIN_FRAME_INTERVAL - frame_elapsed)
 
         except asyncio.CancelledError:
-            _LOGGER.debug("Recording stopped by user for %s", self._camera.entity_id)
+            # By a stop, or by HA cancelling background tasks at shutdown; the
+            # frames stay buffered for whoever finalizes.
+            _LOGGER.debug("Capture loop cancelled for %s", self._camera.entity_id)
             return
 
         # Auto-stop when max duration reached
@@ -200,16 +272,22 @@ class EvonCameraRecorder:
                 self._camera.entity_id,
             )
             frame_count = len(self._frames)
-            await self._finalize_recording()
-            # Fire event for automations
-            self._hass.bus.async_fire(
-                f"{DOMAIN}_recording_finished",
-                {
-                    "entity_id": self._camera.entity_id,
-                    "path": self._last_recording_path,
-                    "frames": frame_count,
-                },
-            )
+            path = await self._finalize_recording()
+            await self._async_refresh_after_finalize()
+            # Nobody else writes the camera state after an auto-stop (MEDIA-17).
+            if self._camera.hass is not None:
+                self._camera.async_write_ha_state()
+            # Fire event for automations, like a manual stop does: only for a
+            # recording that was actually written, and with ITS path (MEDIA-2).
+            if path:
+                self._hass.bus.async_fire(
+                    f"{DOMAIN}_recording_finished",
+                    {
+                        "entity_id": self._camera.entity_id,
+                        "path": path,
+                        "frames": frame_count,
+                    },
+                )
 
     async def _finalize_recording(self) -> str | None:
         """Encode captured frames to MP4 and optionally save JPEGs."""
@@ -233,6 +311,17 @@ class EvonCameraRecorder:
             self._state = RecordingState.IDLE
             return None
 
+        # Encode in a task of its own: the auto-stop runs inside the capture loop,
+        # which HA cancels at shutdown. Cancelling the encode half-way cleared the
+        # frames while the executor was still encoding them, and lost the
+        # recording; async_shutdown() waits for this task instead.
+        self._finalize_task = self._hass.async_create_background_task(
+            self._async_encode_recording(), name=f"evon_recording_encode_{self._camera.entity_id}"
+        )
+        return await asyncio.shield(self._finalize_task)
+
+    async def _async_encode_recording(self) -> str | None:
+        """Write the buffered frames (state PROCESSING); always ends IDLE."""
         _LOGGER.info(
             "Processing %d frames for %s",
             len(self._frames),
@@ -274,7 +363,8 @@ class EvonCameraRecorder:
         finally:
             self._frames.clear()
             self._state = RecordingState.IDLE
-            self._recordings_cache = None
+            self._recordings_cache_stale = True
+            self._finalize_task = None
 
     @staticmethod
     def _validate_paths(media_dir: Path, mp4_path: Path, frames_dir: Path | None) -> None:
@@ -305,11 +395,7 @@ class EvonCameraRecorder:
             from PIL import Image
         except ImportError as err:
             _LOGGER.error("Camera recording requires PyAV and Pillow packages. Install with: pip install PyAV Pillow")
-            raise HomeAssistantError(
-                "Recording failed: the PyAV/Pillow packages are not available in this "
-                "Home Assistant environment. They normally ship with HA Core; install "
-                "them with 'pip install PyAV Pillow' in the HA Python environment."
-            ) from err
+            raise _missing_libraries_error() from err
 
         mp4_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -323,7 +409,10 @@ class EvonCameraRecorder:
             except Exception:
                 continue
         if width <= 0 or height <= 0:
-            raise HomeAssistantError("No valid frames found for recording")
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="recording_no_frames",
+            )
 
         # Calculate actual FPS from frame timestamps
         if len(self._frames) >= 2:
@@ -388,14 +477,29 @@ class EvonCameraRecorder:
             return []
         return self._recordings_cache[:limit]
 
+    def recordings_cache_needs_refresh(self) -> bool:
+        """Return True if the recordings cache is missing, invalidated or past its TTL."""
+        return (
+            self._recordings_cache is None
+            or self._recordings_cache_stale
+            or time.monotonic() - self._recordings_cache_time >= _RECORDINGS_CACHE_TTL
+        )
+
     async def async_refresh_recordings_cache(self) -> None:
         """Refresh the recordings cache in executor (non-blocking)."""
-        now = time.monotonic()
-        if self._recordings_cache is not None and now - self._recordings_cache_time < _RECORDINGS_CACHE_TTL:
+        if not self.recordings_cache_needs_refresh():
             return
         results = await self._hass.async_add_executor_job(self._scan_recordings)
         self._recordings_cache = results
+        self._recordings_cache_stale = False
         self._recordings_cache_time = time.monotonic()
+
+    async def _async_refresh_after_finalize(self) -> None:
+        """Rescan right after a recording so the next state write lists it."""
+        try:
+            await self.async_refresh_recordings_cache()
+        except Exception:
+            _LOGGER.debug("Failed to refresh recordings list for %s", self._camera.entity_id, exc_info=True)
 
     def _scan_recordings(self) -> list[dict[str, str]]:
         """Scan filesystem for recordings (runs in executor)."""
@@ -452,6 +556,25 @@ class EvonCameraRecorder:
         if self._last_recording_path:
             attrs["last_recording_path"] = self._last_recording_path
         return attrs
+
+
+def _missing_libraries_error() -> HomeAssistantError:
+    """Return the translated error for a recording without PyAV/Pillow (I18N-4)."""
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="recording_libraries_missing",
+    )
+
+
+def _recording_libraries_available() -> bool:
+    """Return True if PyAV and Pillow can be imported (blocking import; executor)."""
+    try:
+        import av  # noqa: F401
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        _LOGGER.error("Camera recording requires PyAV and Pillow packages. Install with: pip install PyAV Pillow")
+        return False
+    return True
 
 
 def _free_disk_bytes(path: Path) -> int | None:

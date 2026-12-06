@@ -6,7 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
-from homeassistant.components.camera import Camera, CameraEntityFeature
+from homeassistant.components.camera import Camera
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -14,7 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .base_entity import EvonEntity
-from .camera_recorder import EvonCameraRecorder
+from .camera_recorder import EvonCameraRecorder, RecordingState
 from .const import (
     CAMERA_IMAGE_UPDATE_TIMEOUT,
     CONF_MAX_RECORDING_DURATION,
@@ -61,11 +61,15 @@ async def async_setup_entry(
 class EvonCamera(EvonEntity, Camera):
     """Representation of an Evon camera (2N Intercom)."""
 
-    _attr_supported_features = CameraEntityFeature.ON_OFF
+    # No CameraEntityFeature.ON_OFF: a snapshot camera has nothing to switch, and
+    # turn_off only flipped a flag nothing read (MEDIA-14).
     _entity_type = ENTITY_TYPE_CAMERAS
-    # Changes with every frame while a live view is open; keep it out of the
-    # recorder so the other (large, otherwise unchanged) attributes deduplicate.
-    _unrecorded_attributes = frozenset({"image_last_updated"})
+    # Change with every frame while a live view is open / with every state write
+    # while recording; keep them out of the recorder so the other (large,
+    # otherwise unchanged) attributes deduplicate.
+    _unrecorded_attributes = EvonEntity._unrecorded_attributes | frozenset(
+        {"image_last_updated", "recording_duration", "recording_frames"}
+    )
 
     def __init__(
         self,
@@ -80,7 +84,6 @@ class EvonCamera(EvonEntity, Camera):
         Camera.__init__(self)
         self._attr_name = None  # Use device name
         self._attr_unique_id = f"evon_camera_{instance_id}"
-        self._is_streaming = False
         self._last_image: bytes | None = None
         self._image_lock = asyncio.Lock()
         self._image_event = asyncio.Event()
@@ -90,6 +93,7 @@ class EvonCamera(EvonEntity, Camera):
         # show the age of the displayed picture (a real liveness indicator).
         self._image_captured_at: Any = None
         self._recorder = EvonCameraRecorder(coordinator.hass, self)
+        self._recordings_refresh_task: asyncio.Task[None] | None = None
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -101,22 +105,40 @@ class EvonCamera(EvonEntity, Camera):
                 self._tracked_image_path = new_path
                 self._image_captured_at = dt_util.utcnow()
                 self._image_event.set()
-        # Refresh recordings cache asynchronously (non-blocking)
-        self.hass.async_create_task(
-            self._recorder.async_refresh_recordings_cache(),
+        self._schedule_recordings_refresh()
+        super()._handle_coordinator_update()
+
+    @callback
+    def _schedule_recordings_refresh(self) -> None:
+        """Rescan the recordings folder in the background when the cache is due.
+
+        Checked synchronously so a coordinator update (every WS event of any
+        device) does not create a task per camera that returns at once (MEDIA-15),
+        and at most one refresh runs at a time.
+        """
+        if self._recordings_refresh_task is not None and not self._recordings_refresh_task.done():
+            return
+        if not self._recorder.recordings_cache_needs_refresh():
+            return
+        self._recordings_refresh_task = self.hass.async_create_task(
+            self._async_refresh_recordings_and_write(),
             name="evon_refresh_recordings",
         )
-        super()._handle_coordinator_update()
+
+    async def _async_refresh_recordings_and_write(self) -> None:
+        """Refresh the recordings cache, then write it (MEDIA-3).
+
+        Without the write, the refreshed list only reached the state with the
+        NEXT coordinator update.
+        """
+        await self._recorder.async_refresh_recordings_cache()
+        if self.hass is not None:
+            self.async_write_ha_state()
 
     @property
     def device_info(self) -> DeviceInfo:
         """Return device info for this camera."""
         return self._build_device_info("Intercom Camera")
-
-    @property
-    def is_streaming(self) -> bool:
-        """Return true if the camera is streaming."""
-        return self._is_streaming
 
     @property
     def is_on(self) -> bool:
@@ -228,16 +250,6 @@ class EvonCamera(EvonEntity, Camera):
         """Fetch image from Evon server."""
         return await self.coordinator.api.fetch_image(image_path)
 
-    async def async_turn_on(self) -> None:
-        """Turn on the camera (start streaming)."""
-        self._is_streaming = True
-        self.async_write_ha_state()
-
-    async def async_turn_off(self) -> None:
-        """Turn off the camera (stop streaming)."""
-        self._is_streaming = False
-        self.async_write_ha_state()
-
     async def async_get_saved_picture(self, index: int = 0) -> bytes | None:
         """Get a saved picture by index (0 = most recent).
 
@@ -276,11 +288,15 @@ class EvonCamera(EvonEntity, Camera):
         """Register camera in shared registry for cross-platform lookup."""
         await super().async_added_to_hass()
         self.hass.data[DOMAIN][self._entry.entry_id].setdefault("cameras", {})[self._instance_id] = self
+        # List existing recordings right away instead of after the first coordinator update.
+        self._schedule_recordings_refresh()
 
     async def async_will_remove_from_hass(self) -> None:
         """Clean up recorder and unregister from shared registry."""
         self.hass.data[DOMAIN][self._entry.entry_id]["cameras"].pop(self._instance_id, None)
-        if self._recorder.is_recording:
+        # Also while STARTING: otherwise the start finishes after removal and the
+        # capture loop runs against a removed entity (async_stop cancels a start).
+        if self._recorder.state != RecordingState.IDLE:
             _LOGGER.debug("Stopping active recording for %s on entity removal", self.entity_id)
             await self._recorder.async_stop()
         await super().async_will_remove_from_hass()
