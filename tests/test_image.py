@@ -11,6 +11,8 @@ from tests.conftest import HAS_HA_TEST_FRAMEWORK, requires_ha_test_framework
 
 # Entity classes require proper HA base classes (metaclass inheritance)
 if HAS_HA_TEST_FRAMEWORK:
+    from homeassistant.helpers.typing import UNDEFINED
+
     from custom_components.evon.image import MAX_SNAPSHOTS, EvonDoorbellSnapshot
 
 
@@ -221,20 +223,20 @@ class TestEvonDoorbellSnapshot:
         assert info is not None
         # Dedicated snapshots device hangs off the hub by registry id (HA 2026.9+
         # deprecates the `via_device` identifier tuple).
-        assert info["via_device_id"] == "hub-device-registry-id"
-        assert "via_device" not in info
+        assert info.via_device_id == "hub-device-registry-id"
+        assert info.via_device is UNDEFINED
         # Device name is translated: device.door_snapshots = "{door} Snapshots" (I18N-2)
         assert info.translation_key == "door_snapshots"
         assert info.translation_placeholders == {"door": "Front Door"}
-        assert "name" not in info
+        assert info.name is UNDEFINED
 
     def test_device_info_omits_via_device_id_when_hub_unknown(self):
         coord = _make_coordinator(doors=[SAMPLE_DOOR])
         coord.hub_device_id = None
         snap = EvonDoorbellSnapshot(coord, "Security.Door1", "Front Door", 0, _make_entry())
         info = snap.device_info
-        assert "via_device_id" not in info
-        assert "via_device" not in info
+        assert info.via_device_id is UNDEFINED
+        assert info.via_device is UNDEFINED
 
     def test_max_snapshots_constant(self):
         assert MAX_SNAPSHOTS == 10

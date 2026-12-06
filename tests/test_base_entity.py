@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+from homeassistant.helpers.typing import UNDEFINED
+
 from tests.conftest import requires_ha_test_framework
 
 pytestmark = requires_ha_test_framework
@@ -167,15 +169,16 @@ class TestBaseEntityLogic:
         entity = EvonEntity(coordinator, "climate_1", "Living Room Thermostat", "", entry)
         info = entity._build_device_info("Climate Control")
 
-        assert info["identifiers"] == {("evon", "climate_1")}
-        assert info["name"] == "Living Room Thermostat"
-        assert info["manufacturer"] == "Evon"
-        assert info["model"] == "Climate Control"
+        assert info.identifiers == {("evon", "climate_1")}
+        assert info.name == "Living Room Thermostat"
+        assert info.manufacturer == "Evon"
+        assert info.model == "Climate Control"
         # HA 2026.9 deprecates `via_device` (identifier tuple); the hub's registry id
         # is set on the coordinator by async_setup_entry and passed as `via_device_id`.
-        assert info["via_device_id"] == "hub-device-registry-id"
-        assert "via_device" not in info
-        assert "suggested_area" not in info
+        # DeviceInfo is a dataclass in HA 2026.11+: read attributes, unset == UNDEFINED.
+        assert info.via_device_id == "hub-device-registry-id"
+        assert info.via_device is UNDEFINED
+        assert info.suggested_area is UNDEFINED
 
     def test_build_device_info_omits_via_device_id_when_hub_unknown(self):
         """`via_device_id=None` would actively unlink the device; the key must be absent instead."""
@@ -188,8 +191,8 @@ class TestBaseEntityLogic:
 
         info = EvonEntity(coordinator, "climate_1", "T", "", entry)._build_device_info("Climate Control")
 
-        assert "via_device_id" not in info
-        assert "via_device" not in info
+        assert info.via_device_id is UNDEFINED
+        assert info.via_device is UNDEFINED
 
     def test_build_device_info_with_room(self):
         """Test building device info with suggested area."""
@@ -203,8 +206,8 @@ class TestBaseEntityLogic:
         entity = EvonEntity(coordinator, "valve_1", "Bedroom Valve", "Bedroom", entry)
         info = entity._build_device_info("Climate Valve")
 
-        assert info["suggested_area"] == "Bedroom"
-        assert info["model"] == "Climate Valve"
+        assert info.suggested_area == "Bedroom"
+        assert info.model == "Climate Valve"
 
     def test_has_entity_name_attribute(self):
         """Test that EvonEntity has _attr_has_entity_name set to True."""
@@ -250,14 +253,14 @@ class TestBaseEntityLogic:
         entity = EvonEntity(coordinator, "light_1", "Test Light", "", entry)
 
         info = entity._build_device_info("Dimmer")
-        assert "via_device_id" not in info
-        assert "suggested_area" not in info
+        assert info.via_device_id is UNDEFINED
+        assert info.suggested_area is UNDEFINED
 
         coordinator.hub_device_id = "hub123"
         entity._room_name = "Kitchen"
         info = entity._build_device_info("Dimmer")
-        assert info["via_device_id"] == "hub123"
-        assert info["suggested_area"] == "Kitchen"
+        assert info.via_device_id == "hub123"
+        assert info.suggested_area == "Kitchen"
 
 
 class TestUnrecordedAttributes:

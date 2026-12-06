@@ -120,7 +120,7 @@ class TestEvonIntercomDoorButton:
     def test_device_info_is_the_intercom_device(self):
         info = self._btn().device_info
         assert info is not None
-        assert ("evon", "Intercom2N1000") in info["identifiers"]
+        assert ("evon", "Intercom2N1000") in info.identifiers
 
     @pytest.mark.asyncio
     async def test_press_opens_door(self):
@@ -174,7 +174,7 @@ class TestEvonSecurityDoorOpenButton:
         assert self._btn().entity_registry_enabled_default is False
 
     def test_device_info_is_the_door_device(self):
-        assert ("evon", "Door7586") in self._btn().device_info["identifiers"]
+        assert ("evon", "Door7586") in self._btn().device_info.identifiers
 
     @pytest.mark.asyncio
     async def test_press_opens_via_linked_intercom(self):
