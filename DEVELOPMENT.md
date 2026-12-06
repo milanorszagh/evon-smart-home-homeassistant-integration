@@ -375,9 +375,9 @@ client.registerValuesChanged([
 | `wsGetHomeStateStatus(id)` | Get home state status (name, active) |
 | `wsGetBathroomRadiatorState(id)` | Get radiator state (isOn, timer, flags) |
 | `wsControlLight(id, opts)` | Control light: `{ on?, brightness? }` |
-| `wsControlBlind(id, opts)` | Control blind: `{ position?, angle? }` → `MoveToPosition` (a missing value defaults to 0), or `{ action: "open" \| "close" \| "stop" }` |
+| `wsControlBlind(id, opts)` | Control blind: `{ position?, angle? }` → `MoveToPosition` (a missing value is read from the blind; throws if it cannot be read), or `{ action: "open" \| "close" \| "stop" }` |
 | `wsControlClimate(id, opts)` | Control climate: `{ temperature?, mode?: "comfort" \| "eco" \| "away" }` |
-| `wsControlBathroomRadiator(id, opts)` | Control radiator: `{ on?: boolean }` — `true` → `SwitchOneTime`, `false` → `Switch` (toggle); there is no timer option |
+| `wsControlBathroomRadiator(id, opts)` | Control radiator: `{ on?: boolean }` — `true` → `SwitchOneTime`, `false` → `Switch` (toggle) only while the radiator reports `Output` true; there is no timer option |
 | `wsActivateHomeState(id)` | Activate a home state |
 
 See [docs/WEBSOCKET_API.md](docs/WEBSOCKET_API.md) for detailed protocol documentation.
@@ -605,13 +605,21 @@ All requests require: `Cookie: token=<token>`
 | `/api/instances/{id}/{method}` | POST | Call method on device |
 | `/api/instances/{id}/{property}` | PUT | Set property value |
 
+**Weather stations.** Two shapes exist. A *local* station (`Apps.WeatherStation`) is wired to
+this controller, is part of the apartment instance list and is read with a plain
+`GET /api/instances/{id}`. A *proxy* station (`Weather.ProxyStation`) lives on a shared
+controller — see the next paragraph. `_discover_weather_sources()` returns one dict per
+station, `{"station_id", "name", "home_connect_id", "proxied"}` (`home_connect_id` is `None`
+and `proxied` is `False` for a local station); the `connected` / `polling_activated` binary
+sensors (`weather_proxy_only`) are created for proxy stations only.
+
 **Reading a shared controller (weather station).** A device on a shared controller
-(e.g. the weather station) is not in the apartment instance list. Read it through the
+(e.g. a proxy weather station) is not in the apartment instance list. Read it through the
 apartment's Home Connect proxy (`Rest.evonHomeConnect.evonHomeConnect`) by POSTing to
 `/api/instances/{home_connect_id}/Get` with body `["{path}", {}, false]`, where `{path}`
 is `/instances` (to list the shared controller) or `/instances/{id}` (one instance). The
 remote payload is nested at `response.data.Data.data`. `EvonApi.get_via_home_connect()`
-wraps this. See AGENTS.md → "Weather Station (proxy)" for the full field list.
+wraps this. See AGENTS.md → "Weather Station (local and proxy)" for the full field list.
 A station whose reads fail keeps its last values for up to `STALE_DATA_UNAVAILABLE_AFTER`
 (600 s); after that its entities are unavailable until the next successful read.
 
@@ -806,7 +814,7 @@ Body: {"value": true}   // COOLING
 
 **Image Fetch:** After requesting an image via WebSocket (`ImageRequest=True`), the camera waits for the `Image` property to update via a `ValuesChanged` event (up to `CAMERA_IMAGE_UPDATE_TIMEOUT` seconds), then fetches the JPEG via HTTP with token authentication. This event-driven approach replaces the previous blind sleep and ensures the image is ready before fetching.
 
-**Recordings:** `camera_recorder.py` writes MP4s to `hass.config.media_dirs["local"]/evon_recordings` (`/media/evon_recordings` on HAOS/Docker, `<config>/media/evon_recordings` on venv installs), resolved by `recordings.py` — `recordings_dir()`, `legacy_recordings_dir()` and `prepare_recordings_dir()`, which creates the folder and moves files once from the pre-1.23.0 `<config>/media/evon_recordings` location (blocking; run in an executor at setup). Files are served by the authenticated `EvonRecordingsView` (`recordings_view.py`, `/evon/recordings/{filename}`) — only recorder-named files (`[\w-]+_YYYYMMDD_HHMMSS.mp4`), as `video/mp4` with `X-Content-Type-Options: nosniff`, path checks in the executor — and browsable via `media_source`. A recording refuses to start without PyAV/Pillow or with less than 1 GiB free; the recorder claims `RecordingState.STARTING` before its first await, so overlapping starts produce one recording and a stop during the start cancels it. The capture loop and the encode are `hass.async_create_background_task`s; the encode runs in a task of its own (`_finalize_task`, awaited through `asyncio.shield`), so cancelling the capture loop during an auto-stop cannot abort it half-way. On `EVENT_HOMEASSISTANT_STOP` (HA cancels background tasks just before firing it, and never unloads entries at shutdown) `_async_register_hass_stop()` first calls `_async_save_active_recordings()`, which runs `EvonCameraRecorder.async_shutdown()` for every non-idle recorder (STARTING → the start gives up; RECORDING → stop and encode the buffered frames; PROCESSING → wait for the running encode) under `RECORDING_SHUTDOWN_TIMEOUT` (20 s, then a warning and shutdown continues), then stops the coordinator and the WebSocket. The camera does not offer `CameraEntityFeature.ON_OFF` (a snapshot camera has nothing to switch). The Lovelace card is served at `/evon/evon-camera-recording-card.js` and must be added as a dashboard resource manually (only the static path is registered).
+**Recordings:** `camera_recorder.py` writes MP4s to `hass.config.media_dirs["local"]/evon_recordings` (`/media/evon_recordings` on HAOS/Docker, `<config>/media/evon_recordings` on venv installs), resolved by `recordings.py` — `recordings_dir()`, `legacy_recordings_dir()` and `prepare_recordings_dir()`, which creates the folder and moves files once from the pre-1.23.0 `<config>/media/evon_recordings` location (blocking; run in an executor at setup). Files are served by the authenticated `EvonRecordingsView` (`recordings_view.py`, `/evon/recordings/{filename}`) — only recorder-named files (`[\w-]+_YYYYMMDD_HHMMSS.mp4`), as `video/mp4` with `X-Content-Type-Options: nosniff`, path checks in the executor — and browsable via `media_source`. A recording refuses to start without PyAV/Pillow or with less than 1 GiB free; the recorder claims `RecordingState.STARTING` before its first await, so overlapping starts produce one recording and a stop during the start cancels it. The capture loop is a `hass.async_create_background_task`; the encode runs in a tracked task of its own (`hass.async_create_task`, which HA does not cancel before the STOP event — `_finalize_task`, awaited through `asyncio.shield`), so cancelling the capture loop during an auto-stop cannot abort it half-way. On `EVENT_HOMEASSISTANT_STOP` (HA cancels background tasks just before firing it, and never unloads entries at shutdown) `_async_register_hass_stop()` first calls `_async_save_active_recordings()`, which runs `EvonCameraRecorder.async_shutdown()` for every non-idle recorder (STARTING → the start gives up; RECORDING → stop and encode the buffered frames; PROCESSING → wait for the running encode) under `RECORDING_SHUTDOWN_TIMEOUT` (20 s, then a warning and shutdown continues), then stops the coordinator and the WebSocket. The camera does not offer `CameraEntityFeature.ON_OFF` (a snapshot camera has nothing to switch). The Lovelace card is served at `/evon/evon-camera-recording-card.js` and must be added as a dashboard resource manually (only the static path is registered).
 
 ### Smart Meter Properties
 
@@ -1259,12 +1267,12 @@ Test files:
 - `test_service_invalid_params.py` - Service invalid parameter tests
 - `test_stale_entities.py` - Stale entity cleanup tests
 - `test_ws_reconnect.py` - WebSocket reconnect tests
-- `test_weather.py` - Weather station (proxy read, discovery/back-off, processor, entities, stations added after setup)
+- `test_weather.py` - Weather station (local `Apps.WeatherStation` discovery/poll, proxy read, discovery/back-off, processor, entities, stations added after setup)
 - `test_poll_prefetch.py` - Safety-net poll: detail prefetch selection, WS-mapped keys, poll-correction diagnostics
 - `test_translations.py` - Translation consistency tests (all 10 languages in lock-step with `en.json`, same `{placeholder}` names in every string; source checks that entity names use `translation_key` and every raised `translation_key` exists in `exceptions` with matching placeholders; no HA dependency)
 - `tests-mcp/` - MCP server tests (`api-client`, `api-relogin`, `helpers`, `index`, `registry`, `stdio`, `tools`, `ws-client` `.test.js`; `helpers.test.js` covers instance-ID validation and the device-class check of the control tools; `api-relogin.test.js` drives the re-login after `302 → /login` / 401 against a real loopback HTTP server; `tools.test.js` runs every tool and resource handler against a stubbed Evon HTTP API, incl. the `call_method` allow-list and the TS/Python method-map parity); `stdio.test.js` pins the dotenv-quiet fix (no `injecting env` line on stdout). `card.test.js` tests the Lovelace card JS in a `node:vm` context with DOM stand-ins
 
-Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1980 Python + 92 Node tests at the 1.25.0 review, 2026-11-15); CI enforces `--cov-fail-under=76`.
+Run `pytest tests/ --collect-only -q | tail -1` to see the current test count (1980 Python + 92 Node tests at the 1.25.0 release, 2026-12-06); CI enforces `--cov-fail-under=76`.
 
 Coverage reports are uploaded to [Codecov](https://codecov.io/gh/milanorszagh/evon-smart-home-homeassistant-integration) on every CI run.
 
