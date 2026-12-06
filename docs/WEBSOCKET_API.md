@@ -364,7 +364,7 @@ measured), so the HA integration sends them as normal `CallWithReturn` requests
 (`EvonApi.all_lights_off()` / `all_lights_on()`, used by `evon.all_lights_off` with the
 per-light loop as fallback). The HTTP equivalent `POST /api/instances/Base.ehLight/SwitchAllOff`
 is what the MCP server's `light_control_all` tries first; it has not been verified on hardware,
-the tool falls back to per-light calls on any error.
+the tool falls back to per-light calls only after an HTTP error reply (not after a timeout or connection error, when the group command may already be executing).
 
 **Alternative: `SetValue IsOn` (not used):**
 ```javascript

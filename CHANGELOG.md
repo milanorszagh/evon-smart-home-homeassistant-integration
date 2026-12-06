@@ -16,10 +16,12 @@ Issue and PR numbers refer to this repository unless stated otherwise.
 
 Check these before updating:
 
-- **Requires Home Assistant 2026.11 or newer.**
+- **Requires Home Assistant 2026.11 or newer.** Tested with Home Assistant 2026.11 and
+  2026.12; older Home Assistant versions are not supported.
   *Who:* everyone on Home Assistant 2026.10 or older.
   *What to do:* update Home Assistant first. Until then the Marketplace/HACS keeps offering
-  1.24.0, which keeps working.
+  1.24.0, which keeps working. If you install by hand (copying the folder), do not copy
+  1.25.0 onto an older Home Assistant.
 - **The Home State select no longer accepts the old Evon IDs.** `select.select_option` with
   `HomeStateAtHome`, `HomeStateNight`, `HomeStateWork` or `HomeStateHoliday` now fails
   with an "invalid option" error, so an automation or script that still sends them stops at
@@ -50,6 +52,31 @@ Check these before updating:
   unreachable — they used to carry on silently and now stop at that step.
   *What to do:* nothing, if stopping is what you want; otherwise set `continue_on_error: true`
   on that step.
+- **`evon.refresh` and `evon.reconnect_websocket` are for administrators only.** Each call
+  makes the Evon system do a full refresh or a new login; a non-admin user calling them
+  repeatedly could keep it busy.
+  *Who:* non-admin users who call either action directly, for example from a dashboard
+  button — they now get an "unauthorized" error. Automations and scripts are not affected.
+  *What to do:* run the action from an automation or script, or as an administrator.
+- **`camera.turn_on` / `camera.turn_off` no longer exist for the Evon camera.** They changed
+  nothing (turning the camera "off" did not stop the pictures), so the on/off switch is gone
+  from the camera.
+  *Who:* automations or scripts that call either action on the Evon camera — the call now
+  fails and the automation stops at that step.
+  *What to do:* remove the step.
+- **Evon entities can now be "unavailable" or "unknown" where they used to show a value.**
+  All entities turn unavailable after about 10 minutes without contact to the Evon system, a
+  device the Evon system no longer reports is unavailable, and a missing reading is unknown
+  instead of 0 °C, 0 kWh or "open" (details under *Fixed*).
+  *Who:* automations, templates and conditions that assume an Evon entity always has a
+  value, for example `states(...) | float` without a default or a numeric trigger.
+  *What to do:* handle `unavailable` and `unknown` (a `| float(0)` default, an availability
+  condition).
+- **Device-trigger automations start running.** Evon device triggers (wall button
+  single/double/long press, doorbell pressed) never fired in earlier versions; they do now.
+  *Who:* anyone who once created such an automation and left it enabled although it never
+  ran.
+  *What to do:* check these automations and disable the ones you no longer want.
 - **MCP server: `call_method` and the control tools only act on lights, blinds, climate and
   bathroom radiators, and `call_method` only accepts the documented methods of each device
   kind** — lights `SwitchOn`, `SwitchOff`, `BrightnessSetScaled`; blinds `Open`, `Close`,
@@ -84,10 +111,6 @@ Check these before updating:
 
 ### Changed
 
-- **`evon.refresh` and `evon.reconnect_websocket` are for administrators only.** Each call
-  makes the Evon system do a full refresh or a new login; a non-admin user calling them
-  repeatedly could keep it busy. Automations and scripts can still use both actions; a
-  non-admin user calling them directly gets an "unauthorized" error.
 - **No full poll after Evon actions while the WebSocket is connected.** The bulk light,
   blind and climate actions and `evon.set_home_state` rely on the real-time updates instead
   of forcing a poll that kept the controller busy for several seconds (`evon.set_season_mode`
@@ -104,9 +127,6 @@ Check these before updating:
   instead of being torn down halfway.
 - **Repair issues belong to their config entry**, so Home Assistant removes them together
   with the entry.
-- **`camera.turn_on` / `camera.turn_off` are no longer offered for the Evon camera.** They
-  changed nothing (turning the camera "off" did not stop the pictures), so the on/off switch
-  is gone from the camera.
 - **More of the integration is translated.** The smart-meter and air-quality sensors (power,
   energy, voltage, current, frequency, feed-in, CO2, humidity), the doorbell snapshot images
   and their device, and the error messages shown when an Evon command or action fails are now
@@ -154,7 +174,14 @@ Check these before updating:
   every button fired a single press — automations on button presses ran by themselves, e.g.
   in the middle of the night. These values are now ignored.
 - **Device triggers never fired.** Automations using the Evon device triggers (wall button
-  single/double/long press, doorbell pressed) were never triggered. They work now.
+  single/double/long press, doorbell pressed) were never triggered. They work now (see
+  *Breaking changes*).
+- **Wall button press detection.** A second click that is held a little longer is one double
+  press (it was reported as two single presses); a release that the Evon system sends twice
+  after a long press no longer adds a single press; a click followed by a long hold is
+  reported as the click and then the long press (the click was lost); a click whose
+  following press never gets its release is reported after 10 seconds instead of turning a
+  later press into a double press.
 - **`evon.reconnect_websocket` left the WebSocket without updates.** After the action the
   connection came back but was subscribed to nothing, so real-time updates stopped until
   the next restart.
@@ -162,7 +189,10 @@ Check these before updating:
   point of its 31-day window as 0, which wiped the consumption of the day (and month) that
   had just left the window. Imports now continue the stored history. Days and months
   already flattened by earlier versions cannot be restored. Failed imports are logged and
-  retried at most once an hour.
+  retried at most once an hour. Meters whose ID contains characters such as `-` get a valid
+  statistic ID.
+- **"Energy This Month" on a recently installed meter.** A meter with fewer daily values than
+  days elapsed in the month ignored all previous days; it now adds up the days it has.
 - **Missing meter readings reported as 0.** A smart meter whose total energy or feed-in
   energy was missing in a poll reported 0, which looked like a meter reset to the energy
   dashboard. It is now reported as unknown.
@@ -218,7 +248,10 @@ Check these before updating:
   `EVON_PASSWORD` are detected at startup; bulk commands keep at most two requests in
   flight; "all lights" falls back to one call per light only when the group command was
   rejected; `ClimateControlUniversal` devices are recognised like in the integration; the
-  radiator time remaining is reported in minutes.
+  radiator time remaining is reported in minutes; a replaced WebSocket can no longer answer
+  the new connection's requests and connecting waits for the controller's confirmation;
+  several requests rejected with the same expired session log in once; an instance list
+  without data is reported as an error.
 
 ### Security
 
@@ -264,20 +297,21 @@ Check these before updating:
   commit SHA, ruff and pip-audit come from a pinned `requirements-lint.txt`, and Renovate
   waits 3 days after a release before proposing (or automerging) it.
 - Tests run on `pytest-homeassistant`, Home Assistant core's own test package, against
-  HA 2026.11; `pytest-homeassistant-custom-component` stopped at HA 2026.10 and is no
-  longer maintained. Tests no longer open network sockets or write into the repository.
+  the newest Home Assistant (2026.12 at release; 2026.11 during development);
+  `pytest-homeassistant-custom-component` stopped at HA 2026.10 and is no longer
+  maintained. Tests no longer open network sockets or write into the repository.
 - `scripts/ha-logs.sh` no longer passes its arguments to the remote shell (the line count
   must be a number, the text filter is applied locally).
 - CI runs the MCP server lint, build, tests and `npm audit` on Node.js 24 and 26, and
   installs the newest patch release on every run (`check-latest`) instead of the runner's
   cached version. Renovate no longer proposes Node majors for CI.
-- npm updates: `@modelcontextprotocol/sdk` 1.32.2, `dotenv` 18.0.9, `ws` 8.22.1,
-  `eslint` 10.14.0, `typescript-eslint` 8.72.1, `@types/node` 24.19.2, `@types/ws` 8.18.2
-  (#31, #32, #34).
+- npm updates: `@modelcontextprotocol/sdk` 1.32.2, `dotenv` 18.0.10, `ws` 8.23.1,
+  `eslint` 10.14.0, `typescript-eslint` 8.72.2, `@types/node` 24.19.2, `@types/ws` 8.18.2
+  (#31, #32, #34, #41, #42).
 - Docs and example scripts use placeholders instead of a real Engine ID, LAN IP and local
   paths.
 - Full code and documentation review before 1.25.0 (findings and fixes in `REVIEW.md`):
-  tests grew from 1532 to 1898 Python and from 30 to 92 Node tests (new: MCP tool handlers
+  tests grew from 1532 to 1980 Python and from 30 to 92 Node tests (new: MCP tool handlers
   against a stubbed API, MCP re-login against a real HTTP server, translation placeholder
   parity); `ruff` is pinned in `requirements-test.txt` to the CI version; `npm audit fix`
   for the `hono` advisory; the deploy script no longer suggests that a reload picks up Python

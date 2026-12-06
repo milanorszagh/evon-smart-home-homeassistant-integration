@@ -589,6 +589,8 @@ automation:
 
 Physical wall buttons (Taster) fire event entities with three press types: `single_press`, `double_press`, and `long_press`. Use them to trigger any Home Assistant automation. Button events require the default WebSocket connection (not available in HTTP-only mode).
 
+The examples trigger on every event of the button and check the press type in a condition. A trigger on the `event_type` attribute alone would miss repeated presses of the same type, because the attribute does not change. Device triggers (**Settings** → **Automations** → *Device*) and the `evon_button_press` bus event work as well.
+
 **Toggle a relay on button press:**
 ```yaml
 automation:
@@ -596,8 +598,12 @@ automation:
     triggers:
       - trigger: state
         entity_id: event.hallway_button
+        not_from: "unavailable"
+    conditions:
+      - condition: state
+        entity_id: event.hallway_button
         attribute: event_type
-        to: "single_press"
+        state: "single_press"
     actions:
       - action: light.toggle
         target:
@@ -611,8 +617,12 @@ automation:
     triggers:
       - trigger: state
         entity_id: event.living_room_button
+        not_from: "unavailable"
+    conditions:
+      - condition: state
+        entity_id: event.living_room_button
         attribute: event_type
-        to: "double_press"
+        state: "double_press"
     actions:
       - action: scene.turn_on
         target:
@@ -626,8 +636,12 @@ automation:
     triggers:
       - trigger: state
         entity_id: event.bedroom_button
+        not_from: "unavailable"
+    conditions:
+      - condition: state
+        entity_id: event.bedroom_button
         attribute: event_type
-        to: "long_press"
+        state: "long_press"
     actions:
       - action: evon.all_lights_off
 ```
@@ -681,12 +695,15 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for setup instructions and available tools.
 | Problem | Solution |
 |---------|----------|
 | **"Failed to connect"** during setup | Verify the evon system is powered on and reachable. Try pinging the IP address. |
-| **Devices show "Unavailable"** | Check that the evon system is reachable from Home Assistant, then reload the integration (see below). |
+| **Devices show "Unavailable"** | See below — all devices: the evon system has been unreachable for about 10 minutes; a single device: the evon system no longer reports it. |
 | **Slow state updates** | Ensure WebSocket is enabled (uncheck "Use HTTP API only" in options). |
 | **"Too many login attempts"** during setup | The evon system (or the remote relay) is throttling logins. Wait a minute and try again — your credentials were not rejected. |
 | **Remote access not working** | Verify Engine ID is correct. Check that remote access is enabled in your evon system. |
 
-**Devices show "Unavailable":** this means the integration could not fetch device states from the evon system. Check that the system is reachable from Home Assistant (try pinging its IP address), then reload the integration via **Settings** → **Devices & Services** → **Evon** → **⋮** → **Reload**. A lost WebSocket connection alone does not make devices unavailable — the integration falls back to polling.
+**Devices show "Unavailable":**
+- *All devices:* the integration has had no contact with the evon system for about 10 minutes (shorter outages keep the last values). Check that the system is reachable from Home Assistant (try pinging its IP address). The devices come back by themselves with the first successful update; a reload (**Settings** → **Devices & Services** → **Evon** → **⋮** → **Reload**) is only needed if they do not. A lost WebSocket connection alone does not make devices unavailable — the integration falls back to polling.
+- *A single device:* the evon system no longer reports it (removed or renamed in the evon configuration). If it is gone for good, delete the device from its device page.
+- *The weather station:* it could not be read for about 10 minutes; it comes back with the next successful reading.
 
 ### WebSocket Troubleshooting
 
@@ -742,7 +759,7 @@ Every version is described in detail in [CHANGELOG.md](CHANGELOG.md). Highlights
 
 | Version | Date | Highlights |
 |---------|------|------------|
-| **1.25.0** | 2026-12-06 | HA 2026.11 compatibility (no more climate deprecation warnings), Marketplace install, device triggers fixed, door opener never releases twice, energy statistics history kept, many reliability fixes from a full review, security hardening. **Breaking:** minimum HA 2026.11.0; Home State select no longer accepts the old Evon IDs (`HomeStateNight`, …); `evon.set_home_state` / `evon.set_season_mode` reject invalid values; MCP server: `call_method` only for lights/blinds/climate/radiators with a per-device method list (no `SetValue`), Node.js 24.22.1+ |
+| **1.25.0** | 2026-12-06 | HA 2026.11 and 2026.12 compatibility (no more climate deprecation warnings), Marketplace install, local weather stations, device triggers fixed, door opener never releases twice, energy statistics history kept, many reliability fixes from a full review, security hardening. **Breaking:** minimum HA 2026.11.0; Home State select no longer accepts the old Evon IDs (`HomeStateNight`, …); `evon.set_home_state` / `evon.set_season_mode` reject invalid values and Evon actions fail when nothing worked; `evon.refresh` / `evon.reconnect_websocket` admin-only; `camera.turn_on` / `turn_off` removed; entities can be unavailable/unknown where they showed values; MCP server: `call_method` only for lights/blinds/climate/radiators with a per-device method list (no `SetValue`), Node.js 24.22.1+ |
 | **1.24.0** | 2026-10-16 | Weather station via Home Connect (30-second updates), door opener buttons, live-feed age overlay, Talk button for SIP intercom audio, 2-minute safety-net poll (no more camera freezes), clean shutdown |
 | **1.23.0** | 2026-10-12 | HA 2026.10 compatibility, recordings in the media folder, hassfest in CI, MCP heartbeat, translated action dropdowns. **Breaking:** minimum HA 2026.8.0; Home State select options are now `at_home` / `night` / `work` / `holiday` |
 | **1.22.1** | 2026-08-24 | Quiet systems no longer disconnect every 3 minutes |
