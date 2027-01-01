@@ -354,6 +354,34 @@ class TestButtonWiring:
             "evon_button_press", {"device_id": "btn1", "name": "Hall Button", "press_type": "single_press"}
         )
 
+    @pytest.mark.parametrize(
+        ("before", "snapshot", "after", "expected"),
+        [
+            ([(0.0, True)], False, [(2.1, True), (2.3, False)], "single_press"),
+            ([(0.0, True), (0.1, False)], False, [], "single_press"),
+            ([(0.0, True)], True, [(2.0, False)], "long_press"),
+        ],
+        ids=["lost-release", "pending-click", "still-held"],
+    )
+    def test_snapshot_reconciles_an_open_press_without_firing(self, before, snapshot, after, expected):
+        from unittest.mock import patch
+
+        coordinator, loop, _ = self._setup()
+        with patch("custom_components.evon.coordinator.button_press.time.monotonic", lambda: loop.now):
+            for when, is_on in before:
+                loop.advance(when)
+                coordinator._handle_ws_values_changed("btn1", {"IsOn": is_on})
+            loop.advance(0.2)
+            coordinator._ws_client = MagicMock(receiving_initial_values=True)
+            coordinator._handle_ws_values_changed("btn1", {"IsOn": snapshot})
+            coordinator._ws_client.receiving_initial_values = False
+            coordinator.hass.bus.async_fire.assert_not_called()
+
+        self._press(coordinator, loop, after)
+        coordinator.hass.bus.async_fire.assert_called_once_with(
+            "evon_button_press", {"device_id": "btn1", "name": "Hall Button", "press_type": expected}
+        )
+
     def test_short_press_fires_single_press_after_the_timer(self):
         from unittest.mock import patch
 

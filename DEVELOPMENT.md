@@ -882,7 +882,8 @@ The double-click delay is user-configurable via integration options (0.2–1.4s)
   - `True, False, True, False` — standard 4-event pattern (rare)
   - `False, True, False` — controller swallows first True, delivers only first release + second press-release
 - Every press-down cancels the pending single/double timer (it is re-armed on the release), so a second click held past the window is still one double press; a repeated release within the window after a long press is ignored (no phantom single press); a click before a long hold is reported before the long press; a lost release is recovered by a 10 s fallback (`STALE_PRESS_TIMEOUT`)
-- Button press handler processes **every** WS event (not just state changes) to catch coalesced patterns
+- An unfinished first press has no timer. A new press at least 10 s later replaces it. An uninterrupted hold can still end in a long press after 10 s.
+- The button press handler processes **every** live WS event to catch coalesced patterns. A released subscription snapshot clears an unfinished first press without firing a click.
 
 See `docs/WEBSOCKET_API.md` for detailed WebSocket subscription data and timing measurements.
 

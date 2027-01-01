@@ -759,6 +759,7 @@ Every version is described in detail in [CHANGELOG.md](CHANGELOG.md). Highlights
 
 | Version | Date | Highlights |
 |---------|------|------------|
+| **Unreleased** | — | A missed button release no longer turns a much later click into a double press. |
 | **1.25.0** | 2026-12-06 | HA 2026.11 and 2026.12 compatibility (no more climate deprecation warnings), Marketplace install, local weather stations, device triggers fixed, door opener never releases twice, energy statistics history kept, many reliability fixes from a full review, security hardening. **Breaking:** minimum HA 2026.11.0; Home State select no longer accepts the old Evon IDs (`HomeStateNight`, …); `evon.set_home_state` / `evon.set_season_mode` reject invalid values and Evon actions fail when nothing worked; `evon.refresh` / `evon.reconnect_websocket` admin-only; `camera.turn_on` / `turn_off` removed; entities can be unavailable/unknown where they showed values; MCP server: `call_method` only for lights/blinds/climate/radiators with a per-device method list (no `SetValue`), Node.js 24.22.1+ |
 | **1.24.0** | 2026-10-16 | Weather station via Home Connect (30-second updates), door opener buttons, live-feed age overlay, Talk button for SIP intercom audio, 2-minute safety-net poll (no more camera freezes), clean shutdown |
 | **1.23.0** | 2026-10-12 | HA 2026.10 compatibility, recordings in the media folder, hassfest in CI, MCP heartbeat, translated action dropdowns. **Breaking:** minimum HA 2026.8.0; Home State select options are now `at_home` / `night` / `work` / `holiday` |
