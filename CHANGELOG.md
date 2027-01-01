@@ -10,6 +10,12 @@ installed. The README keeps a one-line summary per version.
 
 Issue and PR numbers refer to this repository unless stated otherwise.
 
+## [Unreleased]
+
+### Fixed
+
+- A lost button release could turn a much later single press into a double press. A released button on reconnect now clears an unfinished first press without firing an event (#54).
+
 ## [1.25.0] - 2026-12-06
 
 ### Breaking changes

@@ -276,7 +276,11 @@ Physical wall buttons (`SmartCOM.Switch` class) are exposed as **HA event entiti
   fired a `single_press` on **every** button after every (re)subscribe (34 buttons × 3 reconnects
   in one night on the reference system, journal 2026-11-14/15). `EvonWsClient.receiving_initial_values`
   is True while such a request awaits its reply; `_handle_ws_values_changed()` still stores the
-  value but does not pass it to the detector. A real press inside that ~0.5 s window is lost.
+  value but does not feed it to `handle_event`. A released snapshot discards only an unfinished
+  first press. Preserve pending clicks and a hold that is still down. A real press inside that
+  ~0.5 s window is lost.
+- Only check the age of an unfinished first press on a new press-down. Expiring it on a timer
+  would turn a genuine hold longer than `STALE_PRESS_TIMEOUT` into a single press on release.
 - The timeout path is copy-on-write like a WS update (`_button_press_timeout()` copies the entity dict, lets the detector write the event fields, swaps it in via `_replace_entity()` and stamps `_ws_update_timestamps`, so a later poll keeps the event fields).
 - Device triggers (`device_trigger.py`) pass their event config through `event_trigger.TRIGGER_SCHEMA` before attaching. Without it the raw `event_type` string was iterated character by character and Evon device triggers (buttons, doorbell) **never fired** (fixed in 1.25.0).
 

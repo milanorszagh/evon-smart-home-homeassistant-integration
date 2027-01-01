@@ -1252,6 +1252,8 @@ class EvonDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # The (re)subscribe snapshot reports IsOn=False for every button;
                     # fed to the detector it is a lone release ("swallowed first
                     # True") and fired a single_press on every button per reconnect.
+                    if value is False and self._button_detector is not None:
+                        self._button_detector.discard_unreleased_press(instance_id)
                     _LOGGER.debug("Ignoring initial IsOn=%s of button %s (subscription snapshot)", value, instance_id)
                 else:
                     self._handle_button_press(instance_id, updated_entity, value)

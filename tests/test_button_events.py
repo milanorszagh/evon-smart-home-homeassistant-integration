@@ -781,6 +781,19 @@ class TestButtonPressRealTimers:
         fired, _, _ = self._run([(0.0, True), (0.2, False), (0.5, True), (2.5, False)])
         assert [press for _, press in fired] == ["single_press", "long_press"]
 
+    @pytest.mark.parametrize("next_down", [10.0, 7200.0])
+    def test_lost_first_release_does_not_count_as_a_click(self, next_down):
+        """A fresh press after a lost release must start its own gesture."""
+        fired, _, _ = self._run(
+            [(0.0, True), (next_down, True), (next_down + 0.2, False)],
+            until=next_down + 2.0,
+        )
+        assert fired == [(next_down + 1.0, "single_press")]
+
+    def test_uninterrupted_hold_can_outlast_the_stale_press_timeout(self):
+        fired, _, _ = self._run([(0.0, True), (12.0, False)], until=15.0)
+        assert fired == [(12.0, "long_press")]
+
     def test_lost_release_does_not_turn_a_later_press_into_a_double(self):
         """If the controller drops the release of the second press-down, the pending
         click is reported by a stale-press fallback and the leftover state is

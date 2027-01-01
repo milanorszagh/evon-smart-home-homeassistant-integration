@@ -17,8 +17,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-# After a press-down that cancelled a pending click decision: if no release arrives
-# within this time, the release was lost (see handle_event).
+# A new press this long after an open one cannot be a coalesced double press.
 STALE_PRESS_TIMEOUT = 10.0
 
 
@@ -85,6 +84,12 @@ class ButtonPressDetector:
         """Expose internal state for shutdown cleanup."""
         return self._state
 
+    def discard_unreleased_press(self, instance_id: str) -> None:
+        """Forget a first press missing its release, without consuming pending clicks."""
+        state = self._state.get(instance_id)
+        if state is not None and state["release_count"] == 0:
+            state["press_start"] = None
+
     def handle_event(
         self,
         instance_id: str,
@@ -114,14 +119,11 @@ class ButtonPressDetector:
         state = self._state[instance_id]
 
         if is_on:
-            # Button pressed — record start time.
-            # If already pressed (press_start set), the Evon controller coalesced
-            # the first release — treat the previous press as a completed short press.
-            # This handles the True, True, False WS pattern for double-press.
-            # Note: this assumes True, True only occurs for rapid presses (confirmed
-            # by hardware testing — the controller never sends True, True for a
-            # long-hold followed by another press).
-            if state["press_start"] is not None:
+            # Two rapid downs can mean a coalesced release (True, True, False).
+            # Check age only on a new down so a genuine long hold can still end
+            # with a release, even after the stale timeout.
+            previous_start = state["press_start"]
+            if previous_start is not None and now - previous_start < STALE_PRESS_TIMEOUT:
                 state["release_count"] += 1
             # Any press-down cancels the pending single/double decision (the
             # release count is kept): the timer is re-armed on the release, so a
